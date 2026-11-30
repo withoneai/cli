@@ -18,14 +18,14 @@ import {
   MAX_HANDOFF_LENGTH,
   MAX_WINDOWS_OPEN_LENGTH,
   defaultEnvFile,
+  deletedAppHint,
   findConfigFile,
   loadConfigFile,
   readEnvValue,
-  removeEnvKeys,
   renderTypes,
   resolveActions,
-  upsertEnv,
   validateConfig,
+  writeSetupEnv,
   type ConnectAppConfig,
   type ConnectorRule,
 } from '../lib/connect-app.js';
@@ -146,13 +146,16 @@ export async function connectCreateCommand(options: { config?: string; envFile?:
     const opening = options.open !== false && !tooLongToOpen;
     if (opening) await open(url).catch(() => undefined);
     const verb = existingId ? 'Approve the update' : 'Create the app';
+    const hint = existingId ? deletedAppHint(path.basename(envFile)) : null;
     if (output.isAgentMode()) {
       // The JSON result comes only once the person approves; the link goes
       // out now so an agent can hand it over if no browser opened.
       process.stderr.write(`${verb} in the browser: ${url}\n`);
+      if (hint) process.stderr.write(`${hint}\n`);
     } else {
       spinner.stop(opening ? `${verb} in your browser` : `${verb}: open this link in your browser`);
       console.log(`  ${pc.underline(url)}`);
+      if (hint) console.log(`  ${pc.dim(hint)}`);
       console.log();
       spinner.start('Waiting for you to approve it...');
     }
@@ -171,15 +174,14 @@ export async function connectCreateCommand(options: { config?: string; envFile?:
     // An app that asks for everything sends no permission set, so a set left
     // in the file would keep it asking for the old tools.
     const asksForEverything = config.ask === 'everything';
-    fs.writeFileSync(
-      envFile,
-      upsertEnv(asksForEverything ? removeEnvKeys(envText, ['ONE_PERMISSION_SET']) : envText, {
-        ONE_CLIENT_ID: outcome.clientId,
-        ONE_REDIRECT_URI: config.redirectUris[0],
-        ...(!asksForEverything && outcome.permissionSetId ? { ONE_PERMISSION_SET: outcome.permissionSetId } : {}),
-        ...(created ? { ONE_CLIENT_SECRET: null, ONE_CONNECT_KEY: null } : {}),
-      })
-    );
+    // Read the file again here: the secrets were pasted into it while we waited.
+    writeSetupEnv(envFile, {
+      clientId: outcome.clientId,
+      redirectUri: config.redirectUris[0],
+      permissionSetId: outcome.permissionSetId,
+      created,
+      asksForEverything,
+    });
 
     const result = {
       outcome: outcome.outcome,

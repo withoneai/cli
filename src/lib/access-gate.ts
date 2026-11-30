@@ -74,6 +74,31 @@ export function writeMethodOf(method: string, headers?: Record<string, string>):
   return READ_ONLY_METHODS.includes(m) ? null : m;
 }
 
+/** Verbs One will not let a `read` action travel on (pica-v2 `ActionAccess::admits_transport`). */
+const WRITING_VERBS = ['PUT', 'PATCH', 'DELETE'];
+
+/**
+ * The write an action call would perform, or `null` when it only reads,
+ * judged by the action's level as One reports it rather than its verb: a read
+ * sent as POST (Gmail's "List and View Emails") reads, and a write sent as GET
+ * writes. A method-override header that asks for a write still counts, and so
+ * does a `read` action on a verb One raises to a write. Details without a
+ * level (cached before One sent it) fall back to the verb.
+ */
+export function writeMethodOfAction(
+  action: { method: string; access?: string },
+  headers?: Record<string, string>
+): string | null {
+  const byVerb = writeMethodOf(action.method, headers);
+  const method = action.method.toUpperCase();
+  if (action.access === 'read') {
+    const overridden = byVerb !== null && byVerb !== method;
+    return overridden || WRITING_VERBS.includes(method) ? byVerb : null;
+  }
+  if (action.access === 'write' || action.access === 'delete') return byVerb ?? method;
+  return byVerb;
+}
+
 /**
  * Agent mode cannot tell a write the user asked for from one an agent was
  * talked into by text inside a record it read. So in agent mode a write must

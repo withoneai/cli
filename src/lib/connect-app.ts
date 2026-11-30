@@ -59,6 +59,69 @@ export function findConfigFile(cwd: string, explicit?: string): string | null {
   return null;
 }
 
+/** The `type` of the nearest package.json above `dir`, or `undefined` when none says. */
+export function nearestPackageType(dir: string): string | undefined {
+  for (let current = path.resolve(dir); ; current = path.dirname(current)) {
+    const manifest = path.join(current, 'package.json');
+    if (fs.existsSync(manifest)) {
+      try {
+        const type = (JSON.parse(fs.readFileSync(manifest, 'utf8')) as { type?: unknown }).type;
+        return typeof type === 'string' ? type : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    if (path.dirname(current) === current) return undefined;
+  }
+}
+
+const MODULE_SYNTAX = /^\s*(?:import|export)\b/m;
+
+/** The error Node throws for `import`/`export` in a file it loaded as CommonJS. */
+export function isCommonJsSyntaxError(error: unknown): boolean {
+  return (
+    error instanceof SyntaxError &&
+    /Cannot use import statement outside a module|Unexpected token 'export'/.test(error.message)
+  );
+}
+
+/**
+ * A `.ts` or `.js` config that uses `import` loads as CommonJS in a package
+ * whose package.json says `"type": "commonjs"`, which `npm init` writes since
+ * npm 11, and fails there. Node can't be told to read one file as a module, so
+ * a copy with the module extension (`.mts`, `.mjs`) is imported from the same
+ * folder, where it resolves the same packages and relative files, and removed.
+ */
+async function importAsModule(file: string): Promise<Record<string, unknown>> {
+  const ext = file.endsWith('.ts') ? '.mts' : '.mjs';
+  const base = path.basename(file).replace(/\.(ts|js)$/, '');
+  const copy = path.join(path.dirname(file), `.${base}.${process.pid}-${Date.now()}${ext}`);
+  fs.copyFileSync(file, copy);
+  try {
+    return await import(pathToFileURL(copy).href);
+  } finally {
+    fs.rmSync(copy, { force: true });
+  }
+}
+
+/** The config module: as a module straight away when its package would load it as CommonJS, and on that one error otherwise. */
+async function importConfig(file: string): Promise<Record<string, unknown>> {
+  const couldBeCommonJs = /\.(ts|js)$/.test(file);
+  if (
+    couldBeCommonJs &&
+    nearestPackageType(path.dirname(file)) === 'commonjs' &&
+    MODULE_SYNTAX.test(fs.readFileSync(file, 'utf8'))
+  ) {
+    return importAsModule(file);
+  }
+  try {
+    return await import(pathToFileURL(file).href);
+  } catch (error) {
+    if (couldBeCommonJs && isCommonJsSyntaxError(error)) return importAsModule(file);
+    throw error;
+  }
+}
+
 /**
  * Imports the config's default export. A `.ts` file loads natively on
  * Node 22.18+ (type stripping); older Node gets a message pointing at the
@@ -66,7 +129,7 @@ export function findConfigFile(cwd: string, explicit?: string): string | null {
  */
 export async function loadConfigFile(file: string): Promise<unknown> {
   try {
-    const mod = await import(pathToFileURL(file).href);
+    const mod = await importConfig(file);
     return mod.default ?? mod;
   } catch (error) {
     const { code, message = '' } = error as { code?: string; message?: string };
@@ -293,6 +356,52 @@ export function upsertEnv(text: string, values: Record<string, string | null>): 
   if (appended.length === 0) return next;
   const separator = next.length === 0 || next.endsWith('\n') ? '' : '\n';
   return `${next}${separator}${appended.join('\n')}\n`;
+}
+
+/**
+ * Printed beside the link when the env file already names an app. If that app
+ * was deleted, the page can only say "This account can't see this app" and
+ * offer another account, which can't fix it; this line says what can.
+ */
+export function deletedAppHint(envFileName: string): string {
+  return (
+    "If the page says it can't see this app while you're signed in as yourself, the app was deleted: " +
+    `remove ONE_CLIENT_ID and ONE_PERMISSION_SET from ${envFileName}, then run \`one connect create\` again to make a new one.`
+  );
+}
+
+/** What `one connect create` writes once the setup page reports back. */
+export interface SetupEnvValues {
+  clientId: string;
+  redirectUri: string;
+  /** The app's permission set; `null` when it has none to write. */
+  permissionSetId: string | null;
+  /** A new app: add empty secret lines for the person to fill in. */
+  created: boolean;
+  /** The app asks for everything, so a permission set left in the file goes. */
+  asksForEverything: boolean;
+}
+
+/**
+ * Writes the app's ids into the env file as it is NOW, not as it was when the
+ * command started. The person pastes the two secrets from the setup page
+ * while the command waits, so writing from the text read at the start put the
+ * file back the way it was and lost them, and they are shown only once.
+ * Every other line, a pasted secret included, is kept.
+ */
+export function writeSetupEnv(envFile: string, values: SetupEnvValues): void {
+  const current = fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '';
+  const base = values.asksForEverything ? removeEnvKeys(current, ['ONE_PERMISSION_SET']) : current;
+  fs.mkdirSync(path.dirname(envFile), { recursive: true });
+  fs.writeFileSync(
+    envFile,
+    upsertEnv(base, {
+      ONE_CLIENT_ID: values.clientId,
+      ONE_REDIRECT_URI: values.redirectUri,
+      ...(!values.asksForEverything && values.permissionSetId ? { ONE_PERMISSION_SET: values.permissionSetId } : {}),
+      ...(values.created ? { ONE_CLIENT_SECRET: null, ONE_CONNECT_KEY: null } : {}),
+    })
+  );
 }
 
 /** Drops each key's line, keeping every other line and comment. */

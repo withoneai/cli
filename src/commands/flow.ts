@@ -255,7 +255,7 @@ async function confirmFlowWrites(
   api.requireWriteConfirmation = true;
   let writes;
   try {
-    writes = await flowWritesOf(flow, async id => (await resolveActionDetails(api, id)).details.method);
+    writes = await flowWritesOf(flow, async id => (await resolveActionDetails(api, id)).details);
   } catch {
     return; // an action or sub-flow that can't be read fails in the run itself; the client still refuses writes
   }

@@ -95,7 +95,7 @@ Press Ctrl+C to pause a run: it stops before the next step and prints the `one f
 | `--skip-validation` | Skip input validation against action schemas |
 | `--allow-bash` | Allow bash step execution (disabled by default for security) |
 | `--allow-code` | Allow `code.module` steps, which run a `.mjs` file with full Node access (disabled by default for security) |
-| `--confirm-write` | Required in agent mode when any step writes (any method but GET/HEAD/OPTIONS, a method-override header, or an action or sub-flow picked at run time). Without it the command returns `confirmation_required` with the writes listed and runs nothing. A plain `--dry-run` doesn't need it; `--dry-run --stop-after` and `--mock` alone do. Also on `flow resume` |
+| `--confirm-write` | Required in agent mode when any step writes (an action whose level is `write` or `delete`, or without a level any method but GET/HEAD/OPTIONS; a method-override header; or an action or sub-flow picked at run time). Without it the command returns `confirmation_required` with the writes listed and runs nothing. A plain `--dry-run` doesn't need it; `--dry-run --stop-after` and `--mock` alone do. Also on `flow resume` |
 | `-v, --verbose` | Print each step as it starts and finishes (status, duration, errors); human mode only |
 | `--output-file <path>` | Stream the full result to a file instead of stdout — for large results that would otherwise be truncated or exceed the JSON string-size limit. stdout (and `--agent` output) then carries an `outputFile` pointer instead of inline `steps`. |
 

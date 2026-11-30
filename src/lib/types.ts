@@ -264,6 +264,12 @@ export interface ActionDetails {
   knowledge?: string;
   path: string;
   method: string;
+  /**
+   * What running the action does to the data, whatever verb it travels on:
+   * a search sent as POST is still `read`. One judges a grant by this level.
+   * Absent on details cached before One sent it.
+   */
+  access?: 'read' | 'write' | 'delete';
   ioSchema?: IoSchema;
   /** Platform the action belongs to — used to bucket allowlisted actions onto connections. */
   connectionPlatform?: string;

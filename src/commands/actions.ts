@@ -4,7 +4,7 @@ import { OneApi, ApiError, isActionAllowed, isMethodAllowed } from '../lib/api.j
 import * as output from '../lib/output.js';
 import type { PermissionLevel, ActionDetails, FindIntent } from '../lib/types.js';
 import { validateActionInput } from '../lib/validate.js';
-import { writeMethodOf, WRITE_CONFIRMATION_HINT } from '../lib/access-gate.js';
+import { writeMethodOfAction, WRITE_CONFIRMATION_HINT } from '../lib/access-gate.js';
 import { resolveActionDetails } from '../lib/action-details.js';
 import {
   find,
@@ -316,7 +316,7 @@ export async function actionsExecuteCommand(
     }
 
     // In agent mode a write runs only with --confirm-write (see WRITE_CONFIRMATION_HINT).
-    const writeMethod = writeMethodOf(actionDetails.method, headers);
+    const writeMethod = writeMethodOfAction(actionDetails, headers);
     if (output.isAgentMode() && writeMethod && !options.dryRun && !options.confirmWrite) {
       output.json({
         status: 'confirmation_required',
@@ -654,7 +654,7 @@ export async function actionsExecuteParallelCommand(): Promise<void> {
   // In agent mode, writes in a batch run only with --confirm-write.
   if (output.isAgentMode() && !flags.dryRun && !flags.mock && !flags.confirmWrite) {
     const writes = prepared
-      .map(a => ({ a, method: writeMethodOf(a.actionDetails.method, a.headers) }))
+      .map(a => ({ a, method: writeMethodOfAction(a.actionDetails, a.headers) }))
       .filter((w): w is { a: PreparedAction; method: string } => w.method !== null);
     if (writes.length > 0) {
       output.json({

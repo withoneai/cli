@@ -10,15 +10,19 @@ import {
   buildHandoff,
   encodeHandoff,
   clientFields,
+  deletedAppHint,
   connectorRule,
   findConfigFile,
+  isCommonJsSyntaxError,
   loadConfigFile,
+  nearestPackageType,
   readEnvValue,
   renderTypes,
   resolveActions,
   removeEnvKeys,
   upsertEnv,
   validateConfig,
+  writeSetupEnv,
 } from './connect-app.js';
 
 describe('actionName', () => {
@@ -263,5 +267,104 @@ describe('handoff', () => {
     ]);
     const plain = Buffer.from(JSON.stringify(handoff)).toString('base64url').length;
     assert.ok(encodeHandoff(handoff).length < plain / 2);
+  });
+});
+
+describe('writeSetupEnv', () => {
+  // The setup page shows a new app's two secrets once and tells the person to
+  // paste them into the env file while the command waits. Writing from the
+  // text read when the command started put the file back and lost them.
+  it('keeps secrets pasted into the file while the command waited', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-connect-'));
+    const envFile = path.join(dir, '.env');
+    try {
+      fs.writeFileSync(envFile, 'DATABASE_URL=postgres://x\n');
+      // ...the person approves, then pastes from the page before the CLI writes:
+      fs.appendFileSync(envFile, 'ONE_CLIENT_SECRET=one_secret_pasted\nONE_CONNECT_KEY=sk_live_pasted\n');
+      writeSetupEnv(envFile, {
+        clientId: 'f305b9fc',
+        redirectUri: 'http://localhost:3000/api/one/callback',
+        permissionSetId: null,
+        created: true,
+        asksForEverything: true,
+      });
+      assert.equal(
+        fs.readFileSync(envFile, 'utf8'),
+        'DATABASE_URL=postgres://x\nONE_CLIENT_SECRET=one_secret_pasted\nONE_CONNECT_KEY=sk_live_pasted\n' +
+          'ONE_CLIENT_ID=f305b9fc\nONE_REDIRECT_URI=http://localhost:3000/api/one/callback\n'
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('adds empty secret lines for a new app when nothing was pasted, and drops a stale set for "everything"', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-connect-'));
+    const envFile = path.join(dir, 'apps', 'gmail', '.env');
+    try {
+      writeSetupEnv(envFile, { clientId: 'c1', redirectUri: 'http://x/cb', permissionSetId: 'ps1', created: true, asksForEverything: false });
+      assert.equal(
+        fs.readFileSync(envFile, 'utf8'),
+        'ONE_CLIENT_ID=c1\nONE_REDIRECT_URI=http://x/cb\nONE_PERMISSION_SET=ps1\nONE_CLIENT_SECRET=\nONE_CONNECT_KEY=\n'
+      );
+      writeSetupEnv(envFile, { clientId: 'c1', redirectUri: 'http://x/cb', permissionSetId: null, created: false, asksForEverything: true });
+      assert.equal(fs.readFileSync(envFile, 'utf8'), 'ONE_CLIENT_ID=c1\nONE_REDIRECT_URI=http://x/cb\nONE_CLIENT_SECRET=\nONE_CONNECT_KEY=\n');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a config in a CommonJS project', () => {
+  // npm 11 writes "type": "commonjs" into a new package.json, where Node
+  // loads a .ts or .js file that uses `import` as CommonJS and fails with
+  // "Cannot use import statement outside a module". The skill's own example
+  // config failed that way in a fresh project.
+  const CONFIG = 'import path from "node:path";\nexport default { name: path.basename("/x/Acme"), redirectUris: ["http://localhost:3000/cb"], ask: "everything" };\n';
+
+  for (const name of ['one.connect.ts', 'one.connect.js']) {
+    it(`loads ${name} as a module and leaves no copy behind`, async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-connect-'));
+      try {
+        fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0', type: 'commonjs' }));
+        fs.writeFileSync(path.join(dir, name), CONFIG);
+        assert.deepEqual(await loadConfigFile(path.join(dir, name)), {
+          name: 'Acme',
+          redirectUris: ['http://localhost:3000/cb'],
+          ask: 'everything',
+        });
+        assert.deepEqual(fs.readdirSync(dir).sort(), [name, 'package.json'].sort());
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it('reads the type from the nearest package.json up the tree', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-connect-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+      fs.mkdirSync(path.join(dir, 'apps', 'web'), { recursive: true });
+      assert.equal(nearestPackageType(path.join(dir, 'apps', 'web')), 'commonjs');
+      fs.writeFileSync(path.join(dir, 'apps', 'package.json'), JSON.stringify({ name: 'apps' }));
+      assert.equal(nearestPackageType(path.join(dir, 'apps', 'web')), undefined);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("knows Node's CommonJS errors from every other failure", () => {
+    assert.equal(isCommonJsSyntaxError(new SyntaxError('Cannot use import statement outside a module')), true);
+    assert.equal(isCommonJsSyntaxError(new SyntaxError("Unexpected token 'export'")), true);
+    assert.equal(isCommonJsSyntaxError(new SyntaxError('Unexpected end of input')), false);
+    assert.equal(isCommonJsSyntaxError(new Error('Cannot use import statement outside a module')), false);
+  });
+});
+
+describe('deletedAppHint', () => {
+  it('names the file and the two lines to remove', () => {
+    const hint = deletedAppHint('.env.local');
+    assert.match(hint, /the app was deleted: remove ONE_CLIENT_ID and ONE_PERMISSION_SET from \.env\.local/);
+    assert.match(hint, /one connect create/);
   });
 });

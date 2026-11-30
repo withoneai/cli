@@ -1,5 +1,7 @@
 import { callerHeaders } from './caller.js';
-import { checkPassthroughAccess, IDENTITY_HEADERS, AccessDeniedError, writeMethodOf, WRITE_CONFIRMATION_HINT } from './access-gate.js';
+import { describeRefusal } from './refusal.js';
+import { injectsConnectionKey } from './validate.js';
+import { checkPassthroughAccess, IDENTITY_HEADERS, AccessDeniedError, writeMethodOfAction, WRITE_CONFIRMATION_HINT } from './access-gate.js';
 import { getAccessControlFromAllSources, getConnectUserId } from './config.js';
 import { createWriteStream } from 'node:fs';
 import { resolve } from 'node:path';
@@ -190,13 +192,13 @@ export class OneApi {
   }
 
   /**
-   * The error for a refused call. One refuses a Connect user with a bare
-   * status line, so that is replaced with what it means.
+   * The error for a refused call, in words rather than One's raw JSON: one
+   * sentence per Connect refusal when the key acts for a user (revoked,
+   * paused, bad key, outside the grant), else One's own message with its
+   * reference. See refusal.ts.
    */
   private apiError(status: number, text: string, retryAfterSeconds?: number): ApiError {
-    if (this.connectUser && text.trim() === `${status} Forbidden`) return new ApiError(status, CONNECT_USER_REFUSED);
-    if (this.connectUser && text.trim() === `${status} Unauthorized`) return new ApiError(status, CONNECT_KEY_REFUSED);
-    return new ApiError(status, text || `HTTP ${status}`, retryAfterSeconds);
+    return new ApiError(status, describeRefusal(status, text, this.connectUser?.id ?? null), retryAfterSeconds);
   }
 
   private async request<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -587,7 +589,7 @@ export class OneApi {
     });
 
     if (this.requireWriteConfirmation && !args.dryRun) {
-      const writeMethod = writeMethodOf(method, args.headers);
+      const writeMethod = writeMethodOfAction(action, args.headers);
       if (writeMethod) {
         throw new AccessDeniedError(
           `${writeMethod} action "${action.title ?? action._id}" needs --confirm-write in agent mode. ${WRITE_CONFIRMATION_HINT}`
@@ -621,10 +623,10 @@ export class OneApi {
     const url = `${passthroughBase}${normalizedPath}`;
     assertUnderPassthrough(passthroughBase, url);
 
-    // Check if action has "custom" tag and add connectionKey to body if needed
-    const isCustomAction = action.tags?.includes('custom');
+    // Composed actions read the connection key from the body; the input
+    // check counts this key (injectsConnectionKey), so it never asks for it.
     let requestData = args.data;
-    if (isCustomAction && method?.toLowerCase() !== 'get') {
+    if (injectsConnectionKey(action)) {
       requestData = {
         ...args.data,
         connectionKey: args.connectionKey,
@@ -921,10 +923,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-const CONNECT_USER_REFUSED =
-  "One refused this for the Connect user: it is outside the grant they gave the app (`one list` shows what it reaches), or they hold no live grant for it (never connected in this environment, revoked, or the app is deactivated).";
-const CONNECT_KEY_REFUSED =
-  "One did not accept the Connect key for ONE_CONNECT_USER_ID. Check that ONE_SECRET is the app's Connect key for this environment, and ONE_CONNECT_USER_ID the value the app stored for the user.";
 
 /**
  * A Connect user as `@withone/connect` stores it: the `cu_…` id, then the

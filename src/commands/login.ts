@@ -4,7 +4,7 @@ import open from 'open';
 import * as p from '@clack/prompts';
 import { OneApi, ApiError } from '../lib/api.js';
 import { getApiKey, resolveConfig, saveCredentials, getApiBase, getEnvFromApiKey, type ConfigScope } from '../lib/config.js';
-import { getCliAuthUrl } from '../lib/browser.js';
+import { getCliAuthUrl, loginTargetMismatch, oneAppUrl } from '../lib/browser.js';
 import { collectInstallContext, describeInstallContext } from '../lib/install-context.js';
 import * as output from '../lib/output.js';
 import type { WhoAmIResponse } from '../lib/types.js';
@@ -217,6 +217,14 @@ export function grantNoteLines(grant: string | undefined, label: string): string
 }
 
 export async function browserLogin(opts: BrowserLoginOptions): Promise<BrowserLoginResult | null> {
+  // Before the browser opens: a key minted on one stack and checked on
+  // another is made, refused, and never stored.
+  const mismatch = loginTargetMismatch(getApiBase(), oneAppUrl());
+  if (mismatch) {
+    output.error(mismatch);
+    return null;
+  }
+
   const state = crypto.randomUUID();
   const spin = output.createSpinner();
 

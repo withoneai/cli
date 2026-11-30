@@ -70,11 +70,11 @@ one actions execute stripe <actionId> <connectionKey> \
 | `--dry-run` | Show the request without executing it |
 | `--mock` | Return example response without making an API call |
 | `--skip-validation` | Skip input validation against the action schema |
-| `--confirm-write` | Required in agent mode for an action that writes (POST, PUT, PATCH, DELETE). Without it the command returns `confirmation_required` and sends nothing. It marks the write for the user's approval prompt and doesn't check anything itself, so an agent should pass it only for a change the user asked for. Not needed with `--dry-run` or `--mock`. A GET carrying a method-override header counts as a write |
+| `--confirm-write` | Required in agent mode for an action that writes, judged by the action's level as One reports it (`access`: `read`, `write` or `delete`) rather than its method, so a read sent as POST doesn't need it; details without a level fall back to the method (POST, PUT, PATCH, DELETE). Without it the command returns `confirmation_required` and sends nothing. It marks the write for the user's approval prompt and doesn't check anything itself, so an agent should pass it only for a change the user asked for. Not needed with `--dry-run` or `--mock`. A GET carrying a method-override header counts as a write |
 | `--output <path>` | Save a binary response to a file (PDFs, images). Text and JSON responses (text/plain, HTML, CSV, XML) always print inline and are not saved. |
 | `--no-cache` | Bypass the cached action details and re-fetch them; the fresh details still refresh the cache (execution itself is never cached) |
 
-The CLI validates required parameters (path variables, query params, body fields) against the action schema before executing, including before `--mock`. Missing params return a clear error with the flag name and description. Pass `--skip-validation` to bypass.
+The CLI validates required parameters (path variables, query params, body fields) against the action schema before executing, including before `--mock`. Missing params return a clear error with the flag name and description. Pass `--skip-validation` to bypass. For One's composed actions (tagged `custom`) the CLI adds the connection key to the body itself, so the check doesn't ask for it in `-d`.
 
 Agent-mode output: `{"dryRun": false, "request": {"method", "url"}, "response": ..., "_preflight": {"cache": "hit"|"miss"}}` (with `--dry-run` the request also shows `headers` and `data`, the key redacted). `--mock` returns `{"mock": true, "request", "response", "_preflight"}`. A write refused for lack of `--confirm-write` returns `{"status": "confirmation_required", "error", "request": {...}, "_hint"}` and exits 1.
 
