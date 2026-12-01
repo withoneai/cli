@@ -5,7 +5,7 @@ import path from 'node:path';
 import { OneApi } from './api.js';
 import { checkPassthroughAccess } from './access-gate.js';
 import { grantAccessDocument, serverEnvelope } from './access.js';
-import { getConnectUserId, getWhoAmI, updateWhoAmI } from './config.js';
+import { getConnectUserId, getWhoAmI, updateWhoAmI, whoAmIContext } from './config.js';
 import { withTempHome, assertHomeIsSandboxed } from '../test-support/home.js';
 import type { ReachableConnection, WhoAmIResponse } from './types.js';
 
@@ -157,7 +157,7 @@ describe('getConnectUserId and the whoami cache', () => {
     assert.equal(getWhoAmI(), null, "the key's record must not describe a Connect user");
 
     const connected: WhoAmIResponse = { user: { id: 'u2', name: 'Sam', email: 'sam@example.com' } } as WhoAmIResponse;
-    updateWhoAmI(connected);
+    updateWhoAmI(connected, whoAmIContext('sk_test_x'));
     assert.deepEqual(getWhoAmI(), connected);
 
     process.env.ONE_CONNECT_USER_ID = 'cu_other';

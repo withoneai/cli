@@ -561,39 +561,86 @@ export function updateAccessControl(settings: AccessControlSettings): void {
 // ── WhoAmI helpers ──────────────────────────────────────────────────
 
 /**
- * The cached account record, or null when there is none or it was fetched
- * from a different API base, or for a different Connect user, than the one
- * active now. A record written before `whoamiApiBase` existed counts as
- * fetched from the configured base, so existing configs keep their cache
- * until an override is active.
+ * The credentials a whoami record belongs to: the key, the API base it was
+ * sent to, and the Connect user (`ONE_CONNECT_USER_ID`, as given) it acted
+ * for. A cached record is only served to, and only written for, the context
+ * it was fetched with.
  */
-export function getWhoAmI(): WhoAmIResponse | null {
+export interface WhoAmIContext {
+  apiKey: string;
+  apiBase: string;
+  connectUser: string | null;
+}
+
+/** The context a request sent now with `apiKey` would carry. */
+export function whoAmIContext(apiKey: string): WhoAmIContext {
+  return { apiKey, apiBase: getApiBase(), connectUser: getConnectUserId() };
+}
+
+function currentWhoAmIContext(): WhoAmIContext | null {
+  const apiKey = getApiKey();
+  return apiKey ? whoAmIContext(apiKey) : null;
+}
+
+/**
+ * The cached account record for `context` (by default the key, API base and
+ * Connect user in force now), or null when there is none or it was fetched
+ * for a different one. A record written before `whoamiApiBase` existed
+ * counts as fetched from the configured base, so existing configs keep their
+ * cache until an override is active.
+ *
+ * The record lives in the config file beside `apiKey` and describes that
+ * key only. While an `ONE_SECRET` env or `.onerc` key is in force instead,
+ * there is no cached record: that key's org and project are another
+ * account's, and are fetched fresh.
+ */
+export function getWhoAmI(context: WhoAmIContext | null = currentWhoAmIContext()): WhoAmIResponse | null {
+  if (!context) return null;
   const config = readConfig();
-  if (!config?.whoami) return null;
+  if (!config?.whoami || config.apiKey !== context.apiKey) return null;
   const fetchedFrom = config.whoamiApiBase ?? withV1(config.apiBase ?? DEFAULT_API_BASE);
-  if (fetchedFrom !== getApiBase()) return null;
-  if ((config.whoamiConnectUserId ?? null) !== getConnectUserId()) return null;
+  if (fetchedFrom !== context.apiBase) return null;
+  if ((config.whoamiConnectUserId ?? null) !== context.connectUser) return null;
   return config.whoami;
 }
 
-export function updateWhoAmI(whoami: WhoAmIResponse): void {
+/**
+ * Cache `whoami`, the record a request sent with `context` was answered
+ * with. Checked against the config as it is now, it is stored only when that
+ * config's own key is `context.apiKey` and the API base and Connect user in
+ * force are still the ones the request carried. So another key's answer (an
+ * `ONE_SECRET` env or `.onerc` key, or the key a concurrent `one login`
+ * replaced) never lands beside the config key, and a base or Connect user
+ * that changed while the request was out is never recorded against it.
+ * Nothing about the key itself is written.
+ */
+export function updateWhoAmI(whoami: WhoAmIResponse, context: WhoAmIContext): void {
   const config = readConfig();
-  if (!config) return;
+  if (!config || config.apiKey !== context.apiKey) return;
+  if (getApiBase() !== context.apiBase || getConnectUserId() !== context.connectUser) return;
   config.whoami = whoami;
-  config.whoamiApiBase = getApiBase();
-  const connectUserId = getConnectUserId();
-  if (connectUserId) config.whoamiConnectUserId = connectUserId;
+  config.whoamiApiBase = context.apiBase;
+  if (context.connectUser) config.whoamiConnectUserId = context.connectUser;
   else delete config.whoamiConnectUserId;
   writeConfig(config);
 }
 
+/**
+ * The account record for the credentials `api` sends: from the cache when it
+ * belongs to them, else fetched with `api`. The context is taken before the
+ * request, and the cache is used only when `api` sends exactly the context
+ * in force, so a client built before the config changed is never handed, and
+ * never stores, another key's record.
+ */
 export async function ensureWhoAmI(api: OneApi): Promise<WhoAmIResponse | null> {
-  const cached = getWhoAmI();
+  const current = currentWhoAmIContext();
+  const context = current && api.sendsAuthContext(current) ? current : null;
+  const cached = context && getWhoAmI(context);
   if (cached) return cached;
 
   try {
     const whoami = await api.whoami();
-    updateWhoAmI(whoami);
+    if (context) updateWhoAmI(whoami, context);
     return whoami;
   } catch {
     return null;
