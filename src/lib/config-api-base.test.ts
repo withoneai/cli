@@ -2,7 +2,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getApiBase, getWhoAmI, updateWhoAmI } from './config.js';
+import { getApiBase, getWhoAmI, updateWhoAmI, whoAmIContext } from './config.js';
 import { withTempHome, assertHomeIsSandboxed } from '../test-support/home.js';
 import type { WhoAmIResponse } from './types.js';
 
@@ -138,7 +138,7 @@ describe('getWhoAmI', () => {
     assert.equal(getWhoAmI(), null, 'hosted record must not serve a local backend');
 
     const local: WhoAmIResponse = { ...WHOAMI, organization: { id: 'local-org', name: 'Local' } };
-    updateWhoAmI(local);
+    updateWhoAmI(local, whoAmIContext('sk_test_x'));
     assert.deepEqual(getWhoAmI(), local);
 
     delete process.env.ONE_API_BASE;

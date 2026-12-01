@@ -22,6 +22,7 @@ import {
   projectConfigExists,
   getEnvFromApiKey,
   getWhoAmI,
+  whoAmIContext,
   getOpenAiApiKey,
   saveCredentials,
   type ConfigScope,
@@ -418,7 +419,8 @@ async function handleExistingConfig(
       p.outro('Paste the prompt above to your AI agent.');
       break;
     case 'add-connection': {
-      const whoamiCached = getWhoAmI();
+      // The record of the key this menu manages, whatever key ONE_SECRET holds.
+      const whoamiCached = getWhoAmI(whoAmIContext(apiKey));
       const addConnParams: ConnectionUrlParams = {
         env: getEnvFromApiKey(apiKey),
         ...(whoamiCached?.organization && { orgId: whoamiCached.organization.id }),

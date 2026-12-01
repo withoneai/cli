@@ -13,6 +13,7 @@ import {
   getApiBase,
   getWhoAmI,
   updateWhoAmI,
+  whoAmIContext,
   getEnvFromApiKey,
 } from './lib/config.js';
 import { connectionAddCommand, connectionListCommand, connectionDeleteCommand } from './commands/connection.js';
@@ -892,12 +893,14 @@ program
       return;
     }
 
-    const api = new OneApi(apiKey, getApiBase());
+    // The record is cached for exactly the key, base and Connect user sent.
+    const context = whoAmIContext(apiKey);
+    const api = new OneApi(context.apiKey, context.apiBase, undefined, context.connectUser);
 
     let whoami;
     try {
       whoami = await api.whoami();
-      updateWhoAmI(whoami);
+      updateWhoAmI(whoami, context);
     } catch (error) {
       outputError(`Failed to fetch account info: ${error instanceof Error ? error.message : 'Unknown error'}`);
       return;

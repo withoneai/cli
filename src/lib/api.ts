@@ -158,6 +158,8 @@ export class OneApi {
    * ordinary key.
    */
   private connectUser: ConnectUser | null;
+  /** `connectUser` as given, the form the whoami cache records it in. */
+  private connectUserRaw: string | null;
 
   constructor(
     private apiKey: string,
@@ -167,7 +169,22 @@ export class OneApi {
   ) {
     this.accessSettings = accessSettings;
     this.apiBase = apiBase ?? 'https://api.withone.ai/v1';
+    this.connectUserRaw = connectUser || null;
     this.connectUser = connectUser ? parseConnectUser(connectUser) : null;
+  }
+
+  /**
+   * Whether this client sends exactly this key, to this API base, for this
+   * Connect user. The whoami cache asks before serving or storing a record
+   * for the client, so a record is only ever bound to the credentials it was
+   * fetched with. A comparison, so the key itself is never handed out.
+   */
+  sendsAuthContext(context: { apiKey: string; apiBase: string; connectUser: string | null }): boolean {
+    return (
+      context.apiKey === this.apiKey &&
+      context.apiBase === this.apiBase &&
+      context.connectUser === this.connectUserRaw
+    );
   }
 
   /** The `cu_…` id the key acts for, or `null` for an ordinary key. */
