@@ -1396,7 +1396,10 @@ async function executePaginateStep(
 
     options.onEvent?.({ event: 'step:page', stepId: step.id, page: pages });
 
-    if (pageToken === undefined || pageToken === null) break;
+    // An empty cursor marks the last page for many APIs (Slack's
+    // next_cursor), and sending it back fetches page 1 again. Same rule as
+    // the sync paginator; a numeric 0 is still a token.
+    if (pageToken === undefined || pageToken === null || pageToken === '') break;
   }
 
   return {

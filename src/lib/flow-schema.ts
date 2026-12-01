@@ -253,7 +253,7 @@ export const FLOW_SCHEMA: FlowSchemaDescriptor = {
       description: 'Auto-paginate API results into a single array',
       fields: {
         action:          { type: 'object', required: true, description: 'Action config (same shape as action step: platform, actionId, plus exactly one of `connection` or `connectionKey`)' },
-        pageTokenField:  { type: 'string', required: true, description: 'Dot-path in response to next page token' },
+        pageTokenField:  { type: 'string', required: true, description: 'Dot-path in response to next page token. Paging stops when it is missing, null or "" (e.g. Slack\'s last-page next_cursor); any other value, 0 included, is sent as the next token' },
         resultsField:    { type: 'string', required: true, description: 'Dot-path in response to results array' },
         inputTokenParam: { type: 'string', required: true, description: 'Dot-path in action config where page token is injected' },
         maxPages:        { type: 'number', required: false, description: 'Max pages to fetch (default: 10)' },
