@@ -59,24 +59,6 @@ export function findConfigFile(cwd: string, explicit?: string): string | null {
   return null;
 }
 
-/** The `type` of the nearest package.json above `dir`, or `undefined` when none says. */
-export function nearestPackageType(dir: string): string | undefined {
-  for (let current = path.resolve(dir); ; current = path.dirname(current)) {
-    const manifest = path.join(current, 'package.json');
-    if (fs.existsSync(manifest)) {
-      try {
-        const type = (JSON.parse(fs.readFileSync(manifest, 'utf8')) as { type?: unknown }).type;
-        return typeof type === 'string' ? type : undefined;
-      } catch {
-        return undefined;
-      }
-    }
-    if (path.dirname(current) === current) return undefined;
-  }
-}
-
-const MODULE_SYNTAX = /^\s*(?:import|export)\b/m;
-
 /** The error Node throws for `import`/`export` in a file it loaded as CommonJS. */
 export function isCommonJsSyntaxError(error: unknown): boolean {
   return (
@@ -86,40 +68,19 @@ export function isCommonJsSyntaxError(error: unknown): boolean {
 }
 
 /**
- * A `.ts` or `.js` config that uses `import` loads as CommonJS in a package
- * whose package.json says `"type": "commonjs"`, which `npm init` writes since
- * npm 11, and fails there. Node can't be told to read one file as a module, so
- * a copy with the module extension (`.mts`, `.mjs`) is imported from the same
- * folder, where it resolves the same packages and relative files, and removed.
+ * npm 11 writes "type": "commonjs" into a new package.json, and there Node
+ * loads a `.ts` or `.js` config that uses `import` as CommonJS and fails. The
+ * module extension is the one switch Node offers per file, so say to rename.
  */
-async function importAsModule(file: string): Promise<Record<string, unknown>> {
-  const ext = file.endsWith('.ts') ? '.mts' : '.mjs';
-  const base = path.basename(file).replace(/\.(ts|js)$/, '');
-  const copy = path.join(path.dirname(file), `.${base}.${process.pid}-${Date.now()}${ext}`);
-  fs.copyFileSync(file, copy);
-  try {
-    return await import(pathToFileURL(copy).href);
-  } finally {
-    fs.rmSync(copy, { force: true });
-  }
-}
-
-/** The config module: as a module straight away when its package would load it as CommonJS, and on that one error otherwise. */
-async function importConfig(file: string): Promise<Record<string, unknown>> {
-  const couldBeCommonJs = /\.(ts|js)$/.test(file);
-  if (
-    couldBeCommonJs &&
-    nearestPackageType(path.dirname(file)) === 'commonjs' &&
-    MODULE_SYNTAX.test(fs.readFileSync(file, 'utf8'))
-  ) {
-    return importAsModule(file);
-  }
-  try {
-    return await import(pathToFileURL(file).href);
-  } catch (error) {
-    if (couldBeCommonJs && isCommonJsSyntaxError(error)) return importAsModule(file);
-    throw error;
-  }
+export function commonJsConfigError(file: string, error: unknown): Error | null {
+  if (!isCommonJsSyntaxError(error) || !/\.(ts|js)$/.test(file)) return null;
+  const name = path.basename(file);
+  const renamed = name.replace(/\.ts$/, '.mts').replace(/\.js$/, '.mjs');
+  return new Error(
+    `Node loaded ${name} as CommonJS, so its \`import\` failed ` +
+      `(npm 11 writes "type": "commonjs" into package.json). ` +
+      `Rename it to ${renamed} and run again; \`one connect create\` finds it there.`
+  );
 }
 
 /**
@@ -129,7 +90,7 @@ async function importConfig(file: string): Promise<Record<string, unknown>> {
  */
 export async function loadConfigFile(file: string): Promise<unknown> {
   try {
-    const mod = await importConfig(file);
+    const mod = (await import(pathToFileURL(file).href)) as Record<string, unknown>;
     return mod.default ?? mod;
   } catch (error) {
     const { code, message = '' } = error as { code?: string; message?: string };
@@ -147,6 +108,8 @@ export async function loadConfigFile(file: string): Promise<unknown> {
           `Run \`npm i @withone/connect@latest\` first.`
       );
     }
+    const commonJs = commonJsConfigError(file, error);
+    if (commonJs) throw commonJs;
     if (code === 'ERR_UNKNOWN_FILE_EXTENSION' && /\.m?ts$/.test(file)) {
       throw new Error(
         `Node ${process.versions.node} can't load ${path.basename(file)}. Use Node 22.18 or later, ` +
@@ -356,18 +319,6 @@ export function upsertEnv(text: string, values: Record<string, string | null>): 
   if (appended.length === 0) return next;
   const separator = next.length === 0 || next.endsWith('\n') ? '' : '\n';
   return `${next}${separator}${appended.join('\n')}\n`;
-}
-
-/**
- * Printed beside the link when the env file already names an app. If that app
- * was deleted, the page can only say "This account can't see this app" and
- * offer another account, which can't fix it; this line says what can.
- */
-export function deletedAppHint(envFileName: string): string {
-  return (
-    "If the page says it can't see this app while you're signed in as yourself, the app was deleted: " +
-    `remove ONE_CLIENT_ID and ONE_PERMISSION_SET from ${envFileName}, then run \`one connect create\` again to make a new one.`
-  );
 }
 
 /** What `one connect create` writes once the setup page reports back. */

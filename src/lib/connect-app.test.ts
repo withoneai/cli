@@ -4,18 +4,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import {
   actionName,
   actionNames,
   buildHandoff,
   encodeHandoff,
   clientFields,
-  deletedAppHint,
   connectorRule,
   findConfigFile,
+  commonJsConfigError,
   isCommonJsSyntaxError,
   loadConfigFile,
-  nearestPackageType,
   readEnvValue,
   renderTypes,
   resolveActions,
@@ -322,32 +323,44 @@ describe('a config in a CommonJS project', () => {
   // config failed that way in a fresh project.
   const CONFIG = 'import path from "node:path";\nexport default { name: path.basename("/x/Acme"), redirectUris: ["http://localhost:3000/cb"], ask: "everything" };\n';
 
+  // The tests run under tsx, which loads any file as a module, so plain Node
+  // is asked directly: this is what the built CLI meets in such a project.
   for (const name of ['one.connect.ts', 'one.connect.js']) {
-    it(`loads ${name} as a module and leaves no copy behind`, async () => {
+    it(`plain Node fails to load ${name} there with the error the CLI explains`, () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-connect-'));
       try {
         fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0', type: 'commonjs' }));
         fs.writeFileSync(path.join(dir, name), CONFIG);
-        assert.deepEqual(await loadConfigFile(path.join(dir, name)), {
-          name: 'Acme',
-          redirectUris: ['http://localhost:3000/cb'],
-          ask: 'everything',
-        });
-        assert.deepEqual(fs.readdirSync(dir).sort(), [name, 'package.json'].sort());
+        const script = `import(${JSON.stringify(pathToFileURL(path.join(dir, name)).href)}).then(() => console.log("loaded"), (e) => console.log(e.name + ": " + e.message.split("\\n")[0]))`;
+        const out = execFileSync(process.execPath, ['--no-warnings', '-e', script], {
+          env: { ...process.env, NODE_OPTIONS: '' },
+          encoding: 'utf8',
+        }).trim();
+        assert.equal(out, 'SyntaxError: Cannot use import statement outside a module');
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     });
   }
 
-  it('reads the type from the nearest package.json up the tree', () => {
+  it('says to rename a .ts config to .mts and a .js one to .mjs', () => {
+    const error = new SyntaxError('Cannot use import statement outside a module');
+    assert.match(commonJsConfigError('/app/one.connect.ts', error)?.message ?? '', /as CommonJS.*Rename it to one\.connect\.mts/);
+    assert.match(commonJsConfigError('/app/one.connect.js', error)?.message ?? '', /Rename it to one\.connect\.mjs/);
+    assert.equal(commonJsConfigError('/app/one.connect.mts', error), null);
+    assert.equal(commonJsConfigError('/app/one.connect.ts', new SyntaxError('Unexpected end of input')), null);
+  });
+
+  it(`loads the renamed ${'one.connect.mts'} in the same project`, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-connect-'));
     try {
-      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'commonjs' }));
-      fs.mkdirSync(path.join(dir, 'apps', 'web'), { recursive: true });
-      assert.equal(nearestPackageType(path.join(dir, 'apps', 'web')), 'commonjs');
-      fs.writeFileSync(path.join(dir, 'apps', 'package.json'), JSON.stringify({ name: 'apps' }));
-      assert.equal(nearestPackageType(path.join(dir, 'apps', 'web')), undefined);
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0', type: 'commonjs' }));
+      fs.writeFileSync(path.join(dir, 'one.connect.mts'), CONFIG);
+      assert.deepEqual(await loadConfigFile(path.join(dir, 'one.connect.mts')), {
+        name: 'Acme',
+        redirectUris: ['http://localhost:3000/cb'],
+        ask: 'everything',
+      });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -361,10 +374,3 @@ describe('a config in a CommonJS project', () => {
   });
 });
 
-describe('deletedAppHint', () => {
-  it('names the file and the two lines to remove', () => {
-    const hint = deletedAppHint('.env.local');
-    assert.match(hint, /the app was deleted: remove ONE_CLIENT_ID and ONE_PERMISSION_SET from \.env\.local/);
-    assert.match(hint, /one connect create/);
-  });
-});

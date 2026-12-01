@@ -18,7 +18,6 @@ import {
   MAX_HANDOFF_LENGTH,
   MAX_WINDOWS_OPEN_LENGTH,
   defaultEnvFile,
-  deletedAppHint,
   findConfigFile,
   loadConfigFile,
   readEnvValue,
@@ -146,16 +145,13 @@ export async function connectCreateCommand(options: { config?: string; envFile?:
     const opening = options.open !== false && !tooLongToOpen;
     if (opening) await open(url).catch(() => undefined);
     const verb = existingId ? 'Approve the update' : 'Create the app';
-    const hint = existingId ? deletedAppHint(path.basename(envFile)) : null;
     if (output.isAgentMode()) {
       // The JSON result comes only once the person approves; the link goes
       // out now so an agent can hand it over if no browser opened.
       process.stderr.write(`${verb} in the browser: ${url}\n`);
-      if (hint) process.stderr.write(`${hint}\n`);
     } else {
       spinner.stop(opening ? `${verb} in your browser` : `${verb}: open this link in your browser`);
       console.log(`  ${pc.underline(url)}`);
-      if (hint) console.log(`  ${pc.dim(hint)}`);
       console.log();
       spinner.start('Waiting for you to approve it...');
     }
