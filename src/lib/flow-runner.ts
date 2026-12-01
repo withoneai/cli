@@ -12,7 +12,7 @@ import type {
 } from './flow-types.js';
 import { executeFlow, FlowPauseSignal } from './flow-engine.js';
 import { getNestedStepsKeys } from './flow-schema.js';
-import { isDynamicValue, writeMethodOf, type PlannedWrite } from './access-gate.js';
+import { isDynamicValue, writeMethodOfAction, type PlannedWrite } from './access-gate.js';
 import type { FlowStep, FlowStepType } from './flow-types.js';
 
 const FLOWS_DIR = '.one/flows';
@@ -481,11 +481,12 @@ export function flowRequiresBash(flow: Flow): boolean {
  * The writes a flow would run, found before it starts: action and paginate
  * steps whose action writes, and sub-flows, followed into their own files. A
  * step whose action id or sub-flow key is filled in at run time can't be
- * judged here, so it counts as a write. `methodOf` reads an action's method.
+ * judged here, so it counts as a write. `methodOf` reads an action's method,
+ * or its details with the level One reports (a read sent as POST still reads).
  */
 export async function flowWritesOf(
   flow: Flow,
-  methodOf: (actionId: string) => Promise<string>,
+  methodOf: (actionId: string) => Promise<string | { method: string; access?: string }>,
   load: (key: string) => Flow = key => loadFlowWithMeta(key).flow,
   seen: Set<string> = new Set(),
 ): Promise<PlannedWrite[]> {
@@ -502,7 +503,11 @@ export async function flowWritesOf(
         writes.push({ where: where(step), actionId: String(action.actionId), reason: 'its action is chosen at run time' });
         continue;
       }
-      const method = writeMethodOf(await methodOf(action.actionId), action.headers as Record<string, string> | undefined);
+      const details = await methodOf(action.actionId);
+      const method = writeMethodOfAction(
+        typeof details === 'string' ? { method: details } : details,
+        action.headers as Record<string, string> | undefined,
+      );
       if (method) writes.push({ where: where(step), actionId: action.actionId, method });
       continue;
     }

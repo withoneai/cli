@@ -21,11 +21,10 @@ import {
   findConfigFile,
   loadConfigFile,
   readEnvValue,
-  removeEnvKeys,
   renderTypes,
   resolveActions,
-  upsertEnv,
   validateConfig,
+  writeSetupEnv,
   type ConnectAppConfig,
   type ConnectorRule,
 } from '../lib/connect-app.js';
@@ -171,15 +170,14 @@ export async function connectCreateCommand(options: { config?: string; envFile?:
     // An app that asks for everything sends no permission set, so a set left
     // in the file would keep it asking for the old tools.
     const asksForEverything = config.ask === 'everything';
-    fs.writeFileSync(
-      envFile,
-      upsertEnv(asksForEverything ? removeEnvKeys(envText, ['ONE_PERMISSION_SET']) : envText, {
-        ONE_CLIENT_ID: outcome.clientId,
-        ONE_REDIRECT_URI: config.redirectUris[0],
-        ...(!asksForEverything && outcome.permissionSetId ? { ONE_PERMISSION_SET: outcome.permissionSetId } : {}),
-        ...(created ? { ONE_CLIENT_SECRET: null, ONE_CONNECT_KEY: null } : {}),
-      })
-    );
+    // Read the file again here: the secrets were pasted into it while we waited.
+    writeSetupEnv(envFile, {
+      clientId: outcome.clientId,
+      redirectUri: config.redirectUris[0],
+      permissionSetId: outcome.permissionSetId,
+      created,
+      asksForEverything,
+    });
 
     const result = {
       outcome: outcome.outcome,

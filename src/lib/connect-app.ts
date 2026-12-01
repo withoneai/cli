@@ -59,6 +59,30 @@ export function findConfigFile(cwd: string, explicit?: string): string | null {
   return null;
 }
 
+/** The error Node throws for `import`/`export` in a file it loaded as CommonJS. */
+export function isCommonJsSyntaxError(error: unknown): boolean {
+  return (
+    error instanceof SyntaxError &&
+    /Cannot use import statement outside a module|Unexpected token 'export'/.test(error.message)
+  );
+}
+
+/**
+ * npm 11 writes "type": "commonjs" into a new package.json, and there Node
+ * loads a `.ts` or `.js` config that uses `import` as CommonJS and fails. The
+ * module extension is the one switch Node offers per file, so say to rename.
+ */
+export function commonJsConfigError(file: string, error: unknown): Error | null {
+  if (!isCommonJsSyntaxError(error) || !/\.(ts|js)$/.test(file)) return null;
+  const name = path.basename(file);
+  const renamed = name.replace(/\.ts$/, '.mts').replace(/\.js$/, '.mjs');
+  return new Error(
+    `Node loaded ${name} as CommonJS, so its \`import\` failed ` +
+      `(npm 11 writes "type": "commonjs" into package.json). ` +
+      `Rename it to ${renamed} and run again; \`one connect create\` finds it there.`
+  );
+}
+
 /**
  * Imports the config's default export. A `.ts` file loads natively on
  * Node 22.18+ (type stripping); older Node gets a message pointing at the
@@ -66,7 +90,7 @@ export function findConfigFile(cwd: string, explicit?: string): string | null {
  */
 export async function loadConfigFile(file: string): Promise<unknown> {
   try {
-    const mod = await import(pathToFileURL(file).href);
+    const mod = (await import(pathToFileURL(file).href)) as Record<string, unknown>;
     return mod.default ?? mod;
   } catch (error) {
     const { code, message = '' } = error as { code?: string; message?: string };
@@ -84,6 +108,8 @@ export async function loadConfigFile(file: string): Promise<unknown> {
           `Run \`npm i @withone/connect@latest\` first.`
       );
     }
+    const commonJs = commonJsConfigError(file, error);
+    if (commonJs) throw commonJs;
     if (code === 'ERR_UNKNOWN_FILE_EXTENSION' && /\.m?ts$/.test(file)) {
       throw new Error(
         `Node ${process.versions.node} can't load ${path.basename(file)}. Use Node 22.18 or later, ` +
@@ -293,6 +319,40 @@ export function upsertEnv(text: string, values: Record<string, string | null>): 
   if (appended.length === 0) return next;
   const separator = next.length === 0 || next.endsWith('\n') ? '' : '\n';
   return `${next}${separator}${appended.join('\n')}\n`;
+}
+
+/** What `one connect create` writes once the setup page reports back. */
+export interface SetupEnvValues {
+  clientId: string;
+  redirectUri: string;
+  /** The app's permission set; `null` when it has none to write. */
+  permissionSetId: string | null;
+  /** A new app: add empty secret lines for the person to fill in. */
+  created: boolean;
+  /** The app asks for everything, so a permission set left in the file goes. */
+  asksForEverything: boolean;
+}
+
+/**
+ * Writes the app's ids into the env file as it is NOW, not as it was when the
+ * command started. The person pastes the two secrets from the setup page
+ * while the command waits, so writing from the text read at the start put the
+ * file back the way it was and lost them, and they are shown only once.
+ * Every other line, a pasted secret included, is kept.
+ */
+export function writeSetupEnv(envFile: string, values: SetupEnvValues): void {
+  const current = fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '';
+  const base = values.asksForEverything ? removeEnvKeys(current, ['ONE_PERMISSION_SET']) : current;
+  fs.mkdirSync(path.dirname(envFile), { recursive: true });
+  fs.writeFileSync(
+    envFile,
+    upsertEnv(base, {
+      ONE_CLIENT_ID: values.clientId,
+      ONE_REDIRECT_URI: values.redirectUri,
+      ...(!values.asksForEverything && values.permissionSetId ? { ONE_PERMISSION_SET: values.permissionSetId } : {}),
+      ...(values.created ? { ONE_CLIENT_SECRET: null, ONE_CONNECT_KEY: null } : {}),
+    })
+  );
 }
 
 /** Drops each key's line, keeping every other line and comment. */

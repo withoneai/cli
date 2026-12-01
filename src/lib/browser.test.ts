@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { getApiKeyUrl, getCliAuthUrl, getConnectDoneUrl, getConnectSetupUrl, getConnectionUrl, oneAppUrl } from './browser.js';
+import { getApiKeyUrl, getCliAuthUrl, getConnectDoneUrl, getConnectSetupUrl, getConnectionUrl, loginTargetMismatch, oneAppUrl } from './browser.js';
 
 describe('oneAppUrl', () => {
   let saved: string | undefined;
@@ -86,5 +86,29 @@ describe('connect setup links', () => {
       getConnectDoneUrl('f305b9fc', 'created', { orgId: 'org-1', projectId: 'proj-1', envFile: '.env' }),
       'https://app.withone.ai/cli/connect/f305b9fc?orgId=org-1&projectId=proj-1&env=.env&outcome=created'
     );
+  });
+});
+
+describe('loginTargetMismatch', () => {
+  // The consent page mints the key on the dashboard the CLI opens, and the
+  // CLI checks it against its own API. A mismatch made a full-access key on
+  // production that the CLI then refused and never stored.
+  it('allows a production pair and any non-production pair', () => {
+    assert.equal(loginTargetMismatch('https://api.withone.ai/v1', 'https://app.withone.ai'), null);
+    assert.equal(loginTargetMismatch('http://localhost:5005/v1', 'http://localhost:4202'), null);
+    assert.equal(loginTargetMismatch('https://development-api.withone.ai/v1', 'https://development.withone.ai'), null);
+  });
+
+  it('stops a test API with the production dashboard, naming both and the fix', () => {
+    const message = loginTargetMismatch('http://localhost:5005/v1', 'https://app.withone.ai');
+    assert.ok(message);
+    assert.match(message, /talks to http:\/\/localhost:5005, but browser login makes keys on https:\/\/app\.withone\.ai \(production\)/);
+    assert.match(message, /Set ONE_APP_URL/);
+    assert.match(message, /No key was created\.$/);
+  });
+
+  it('stops the production API with a test dashboard', () => {
+    const message = loginTargetMismatch('https://api.withone.ai/v1', 'http://localhost:4202');
+    assert.match(message ?? '', /talks to https:\/\/api\.withone\.ai \(production\), but ONE_APP_URL makes the key on http:\/\/localhost:4202/);
   });
 });

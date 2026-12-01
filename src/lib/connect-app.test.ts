@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import {
   actionName,
   actionNames,
@@ -12,6 +14,8 @@ import {
   clientFields,
   connectorRule,
   findConfigFile,
+  commonJsConfigError,
+  isCommonJsSyntaxError,
   loadConfigFile,
   readEnvValue,
   renderTypes,
@@ -19,6 +23,7 @@ import {
   removeEnvKeys,
   upsertEnv,
   validateConfig,
+  writeSetupEnv,
 } from './connect-app.js';
 
 describe('actionName', () => {
@@ -265,3 +270,107 @@ describe('handoff', () => {
     assert.ok(encodeHandoff(handoff).length < plain / 2);
   });
 });
+
+describe('writeSetupEnv', () => {
+  // The setup page shows a new app's two secrets once and tells the person to
+  // paste them into the env file while the command waits. Writing from the
+  // text read when the command started put the file back and lost them.
+  it('keeps secrets pasted into the file while the command waited', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-connect-'));
+    const envFile = path.join(dir, '.env');
+    try {
+      fs.writeFileSync(envFile, 'DATABASE_URL=postgres://x\n');
+      // ...the person approves, then pastes from the page before the CLI writes:
+      fs.appendFileSync(envFile, 'ONE_CLIENT_SECRET=one_secret_pasted\nONE_CONNECT_KEY=sk_live_pasted\n');
+      writeSetupEnv(envFile, {
+        clientId: 'f305b9fc',
+        redirectUri: 'http://localhost:3000/api/one/callback',
+        permissionSetId: null,
+        created: true,
+        asksForEverything: true,
+      });
+      assert.equal(
+        fs.readFileSync(envFile, 'utf8'),
+        'DATABASE_URL=postgres://x\nONE_CLIENT_SECRET=one_secret_pasted\nONE_CONNECT_KEY=sk_live_pasted\n' +
+          'ONE_CLIENT_ID=f305b9fc\nONE_REDIRECT_URI=http://localhost:3000/api/one/callback\n'
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('adds empty secret lines for a new app when nothing was pasted, and drops a stale set for "everything"', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-connect-'));
+    const envFile = path.join(dir, 'apps', 'gmail', '.env');
+    try {
+      writeSetupEnv(envFile, { clientId: 'c1', redirectUri: 'http://x/cb', permissionSetId: 'ps1', created: true, asksForEverything: false });
+      assert.equal(
+        fs.readFileSync(envFile, 'utf8'),
+        'ONE_CLIENT_ID=c1\nONE_REDIRECT_URI=http://x/cb\nONE_PERMISSION_SET=ps1\nONE_CLIENT_SECRET=\nONE_CONNECT_KEY=\n'
+      );
+      writeSetupEnv(envFile, { clientId: 'c1', redirectUri: 'http://x/cb', permissionSetId: null, created: false, asksForEverything: true });
+      assert.equal(fs.readFileSync(envFile, 'utf8'), 'ONE_CLIENT_ID=c1\nONE_REDIRECT_URI=http://x/cb\nONE_CLIENT_SECRET=\nONE_CONNECT_KEY=\n');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a config in a CommonJS project', () => {
+  // npm 11 writes "type": "commonjs" into a new package.json, where Node
+  // loads a .ts or .js file that uses `import` as CommonJS and fails with
+  // "Cannot use import statement outside a module". The skill's own example
+  // config failed that way in a fresh project.
+  const CONFIG = 'import path from "node:path";\nexport default { name: path.basename("/x/Acme"), redirectUris: ["http://localhost:3000/cb"], ask: "everything" };\n';
+
+  // The tests run under tsx, which loads any file as a module, so plain Node
+  // is asked directly: this is what the built CLI meets in such a project.
+  for (const name of ['one.connect.ts', 'one.connect.js']) {
+    it(`plain Node fails to load ${name} there with the error the CLI explains`, () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-connect-'));
+      try {
+        fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0', type: 'commonjs' }));
+        fs.writeFileSync(path.join(dir, name), CONFIG);
+        const script = `import(${JSON.stringify(pathToFileURL(path.join(dir, name)).href)}).then(() => console.log("loaded"), (e) => console.log(e.name + ": " + e.message.split("\\n")[0]))`;
+        const out = execFileSync(process.execPath, ['--no-warnings', '-e', script], {
+          env: { ...process.env, NODE_OPTIONS: '' },
+          encoding: 'utf8',
+        }).trim();
+        assert.equal(out, 'SyntaxError: Cannot use import statement outside a module');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it('says to rename a .ts config to .mts and a .js one to .mjs', () => {
+    const error = new SyntaxError('Cannot use import statement outside a module');
+    assert.match(commonJsConfigError('/app/one.connect.ts', error)?.message ?? '', /as CommonJS.*Rename it to one\.connect\.mts/);
+    assert.match(commonJsConfigError('/app/one.connect.js', error)?.message ?? '', /Rename it to one\.connect\.mjs/);
+    assert.equal(commonJsConfigError('/app/one.connect.mts', error), null);
+    assert.equal(commonJsConfigError('/app/one.connect.ts', new SyntaxError('Unexpected end of input')), null);
+  });
+
+  it(`loads the renamed ${'one.connect.mts'} in the same project`, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-connect-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0', type: 'commonjs' }));
+      fs.writeFileSync(path.join(dir, 'one.connect.mts'), CONFIG);
+      assert.deepEqual(await loadConfigFile(path.join(dir, 'one.connect.mts')), {
+        name: 'Acme',
+        redirectUris: ['http://localhost:3000/cb'],
+        ask: 'everything',
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("knows Node's CommonJS errors from every other failure", () => {
+    assert.equal(isCommonJsSyntaxError(new SyntaxError('Cannot use import statement outside a module')), true);
+    assert.equal(isCommonJsSyntaxError(new SyntaxError("Unexpected token 'export'")), true);
+    assert.equal(isCommonJsSyntaxError(new SyntaxError('Unexpected end of input')), false);
+    assert.equal(isCommonJsSyntaxError(new Error('Cannot use import statement outside a module')), false);
+  });
+});
+

@@ -13,6 +13,42 @@ export function oneAppUrl(): string {
   return (override || DEFAULT_APP_URL).replace(/\/+$/, '');
 }
 
+const PRODUCTION_API_ORIGIN = 'https://api.withone.ai';
+
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * Why browser login would leave a key behind, or `null` when it can't. The
+ * consent page mints the key on the dashboard the CLI opens; the CLI then
+ * checks it against its own API. When one is production and the other isn't,
+ * the check fails after a key with access to every app was already made, and
+ * nothing stores it. So the CLI stops before the browser opens.
+ */
+export function loginTargetMismatch(apiBase: string, appUrl: string): string | null {
+  const api = originOf(apiBase);
+  const app = originOf(appUrl);
+  const productionApi = api === PRODUCTION_API_ORIGIN;
+  const productionApp = app === DEFAULT_APP_URL;
+  if (productionApi === productionApp) return null;
+  if (productionApp) {
+    return (
+      `This CLI talks to ${api}, but browser login makes keys on ${app} (production). ` +
+      `Set ONE_APP_URL to the dashboard for ${api}, or point the CLI back at ${PRODUCTION_API_ORIGIN} ` +
+      '(unset ONE_API_BASE, or reset the API base in `one config`). No key was created.'
+    );
+  }
+  return (
+    `This CLI talks to ${api} (production), but ONE_APP_URL makes the key on ${app}. ` +
+    "Unset ONE_APP_URL, or set ONE_API_BASE to that dashboard's API. No key was created."
+  );
+}
+
 export interface ConnectionUrlParams {
   orgId?: string;
   projectId?: string;

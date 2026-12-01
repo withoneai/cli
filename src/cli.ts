@@ -1,6 +1,6 @@
 import { createRequire } from 'module';
 import path from 'node:path';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { initCommand } from './commands/init.js';
 import { configCommand } from './commands/config.js';
 import {
@@ -686,10 +686,14 @@ connectApp
   .command('create')
   .description('Open the setup page to approve the app (or, once .env holds its ONE_CLIENT_ID, its new version); a new app gets its two secrets there. Then write .env')
   .option('--config <file>', 'Config file (default: one.connect.ts, .mts, .mjs or .js in this directory)')
-  .option('--env-file <file>', 'Env file to write (default: .env.local if it exists, else .env)')
+  .option('--env <file>', 'Env file to write (default: .env.local if it exists, else .env)')
+  // The old name, kept for scripts that use it. Node 24 claims --env-file
+  // anywhere on the command line and exits when the file doesn't exist yet,
+  // before the CLI starts, so it is no longer documented.
+  .addOption(new Option('--env-file <file>').hideHelp())
   .option('--no-open', 'Print the setup page link instead of opening it')
-  .action(async (options: { config?: string; envFile?: string; open?: boolean }) => {
-    await connectCreateCommand(options);
+  .action(async (options: { config?: string; env?: string; envFile?: string; open?: boolean }) => {
+    await connectCreateCommand({ config: options.config, envFile: options.env ?? options.envFile, open: options.open });
   });
 
 connectApp
