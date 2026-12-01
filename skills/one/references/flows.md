@@ -536,7 +536,7 @@ When the sub-flow's final step returns something other than an object (an array,
 }
 ```
 
-The action is resolved once. From page 2 the token is placed at `inputTokenParam` as literal data (it is never resolved as a selector). Paging stops on a null token or at `maxPages` (default 10). `output` is the concatenated results; `response` is `{ pages, totalResults, results }`.
+The action is resolved once. From page 2 the token is placed at `inputTokenParam` as literal data (it is never resolved as a selector). Paging stops when the token is missing, `null` or an empty string `""` (for example Slack's last-page `next_cursor`), or at `maxPages` (default 10). Any other value, `0` included, is sent as the next token. `output` is the concatenated results; `response` is `{ pages, totalResults, results }`.
 
 ### `bash` — Shell commands (requires `--allow-bash`)
 
