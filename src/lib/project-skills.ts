@@ -128,8 +128,20 @@ export function findInstalledPackage(start: string, packageName: string): { dir:
 
 // ── Getting the skill files ────────────────────────────────────────────
 
+/** Where an account skill came from: the skill in One and the space it
+ *  lives in, so `one skills sync` can tell when it changed. */
+export interface AccountSkillRef {
+  id: string;
+  space: 'personal' | 'organization' | 'project';
+  spaceId: string | null;
+  spaceName: string | null;
+  /** The published version id, or `draft:<updatedAt>` for a skill never
+   *  published. Sync re-pulls when it differs. */
+  revision: string;
+}
+
 export interface SkillSource {
-  kind: 'project' | 'registry';
+  kind: 'project' | 'registry' | 'account';
   version: string;
   /** A folder holding SKILL.md and its siblings. */
   dir: string;
@@ -137,6 +149,8 @@ export interface SkillSource {
   origin: string;
   /** Removes temporary files (registry downloads). */
   cleanup: () => void;
+  /** Set for a skill pulled from a One account. */
+  account?: AccountSkillRef;
 }
 
 export class SkillSourceError extends Error {
@@ -275,8 +289,10 @@ export interface SkillStamp {
   skill: string;
   package: string;
   version: string;
-  source: 'project' | 'registry';
+  source: 'project' | 'registry' | 'account';
   scope: 'project' | 'global';
+  /** Set when the skill was pulled from a One account. */
+  account?: AccountSkillRef;
   /** Agent folders that point at the install: links, or copies where the
    *  filesystem refused a link. Relative to the root of the scope, with
    *  forward slashes on every OS. */
@@ -456,6 +472,7 @@ export function installSkill(skill: OptionalSkill, source: SkillSource, plan: In
     version: source.version,
     source: source.kind,
     scope: plan.scope,
+    ...(source.account && { account: source.account }),
     links,
     installedBy: `@withone/cli@${cliVersion}`,
     installedAt: new Date().toISOString(),
@@ -505,13 +522,14 @@ export interface InstalledSkillInfo {
   version: string | null;
   source: SkillStamp['source'] | null;
   links: SkillStamp['links'];
+  account: AccountSkillRef | null;
 }
 
 export function installedSkill(skill: OptionalSkill, plan: Pick<InstallPlan, 'scope' | 'root'>): InstalledSkillInfo | null {
   const canonical = canonicalSkillDir(skill, plan);
   if (!fs.existsSync(path.join(canonical, 'SKILL.md'))) return null;
   const stamp = readStamp(canonical);
-  return { scope: plan.scope, root: plan.root, canonical, version: stamp?.version ?? null, source: stamp?.source ?? null, links: stamp?.links ?? [] };
+  return { scope: plan.scope, root: plan.root, canonical, version: stamp?.version ?? null, source: stamp?.source ?? null, links: stamp?.links ?? [], account: stamp?.account ?? null };
 }
 
 export function globalRoot(): string {

@@ -10,6 +10,7 @@ Every command, flag, default and output shape of the [One CLI](../README.md), by
 | [Flows](./flows.md) | Multi-step workflows that chain actions across platforms. |
 | [Memory and sync](./memory-and-sync.md) | The local memory store, and syncing platform data into it. |
 | [Relay](./relay.md) | Receiving webhook events and forwarding them. |
+| [Account skills](./skills.md) | Sharing skills through your One account: pull, sync, push, and which space a key reaches. |
 | [Connect](./connect.md) | Optional skills, creating a Connect app, and running the CLI for one of its users. |
 | [Configuration](./configuration.md) | Access control, the `.onerc` file and the MCP server entries the CLI keeps in step. |
 | [Agents](./agents.md) | Agent mode, the built-in guide, onboarding and how the CLI maps to the MCP server. |

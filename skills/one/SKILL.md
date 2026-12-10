@@ -262,6 +262,19 @@ When the user is building an app whose own users should connect their tools (Gma
 one --agent skills add connect      # from the @withone/connect version the app installed; latest from npm otherwise
 ```
 
+## Skills From the User's One Account
+
+Teams store shared skills (a brand guide, a review checklist) in their One account. When the user asks to install, update or share one:
+
+```bash
+one --agent skills list                          # the account's skills under "account", with the space of this key
+one --agent skills sync                          # install every one (latest published version); refresh changed ones
+one --agent skills pull <name>                   # install one; --global for every project
+one --agent skills push <folder> --publish       # create or update one from its SKILL.md
+```
+
+The space is the API key's (personal, organization or project); a key reaches only its own space, so an empty list or a refusal usually means the wrong key, not a missing skill. Pull and sync never overwrite a local skill folder that did not come from One unless `--force`, and only SKILL.md is stored: tell the user that files beside it are not uploaded.
+
 ## Adding New Connections
 
 If the user needs a platform that isn't connected yet, tell them to run:

@@ -30,6 +30,22 @@ import {
   type SkillSource,
 } from '../lib/project-skills.js';
 import { homeDir } from '../lib/home.js';
+import fs from 'node:fs';
+import { ApiError, OneApi, type AiSkill, type AiSkillVersion } from '../lib/api.js';
+import { getAccessControlFromAllSources, getApiBase, getApiKey } from '../lib/config.js';
+import { checkManagementAccess, AccessDeniedError } from '../lib/access-gate.js';
+import {
+  accountSkillSource,
+  asInstallable,
+  checkSkillName,
+  parseSkillMarkdown,
+  renderSkillMarkdown,
+  resolveSkillFile,
+  siblingFiles,
+  spaceOf,
+  type SkillSpace,
+} from '../lib/account-skills.js';
+import { readStamp, resolveAgentFolders, canonicalSkillDir } from '../lib/project-skills.js';
 
 export interface SkillsScopeOptions {
   global?: boolean;
@@ -197,6 +213,7 @@ export async function skillsUpdateCommand(name: string | undefined, options: Ski
 }
 
 export async function skillsRemoveCommand(name: string, options: SkillsScopeOptions): Promise<void> {
+  if (!findOptionalSkill(name)) return removeAccountSkill(name, options);
   const skill = requireSkill(name);
   const plan = resolvePlan(options);
   const result = removeSkill(skill, plan);
@@ -239,8 +256,10 @@ export async function skillsListCommand(): Promise<void> {
     version: readInstalledSkillVersion(),
   };
 
+  const account = await accountSkillsForList(inProject);
+
   if (isAgentMode()) {
-    json({ command: 'skills list', project: inProject, skills: [oneSkill, ...optional] });
+    json({ command: 'skills list', project: inProject, skills: [oneSkill, ...optional], account });
     return;
   }
 
@@ -256,4 +275,401 @@ export async function skillsListCommand(): Promise<void> {
     console.log(`  ${' '.repeat(8)} ${pc.dim(s.description)}`);
   }
   console.log();
+  if (account.error) {
+    console.log(`  ${pc.bold('In your One account')}  ${pc.yellow(account.error)}`);
+  } else {
+    console.log(`  ${pc.bold(`In ${account.space?.label}`)}  ${pc.dim('(the space of this API key; see one whoami)')}`);
+    if (account.skills.length === 0) console.log(`  ${pc.dim('none yet: one skills push <folder> --publish')}`);
+    for (const s of account.skills) {
+      const where = [s.project && 'project', s.global && 'global'].filter(Boolean).join(', ');
+      const state = where ? pc.green(`pulled: ${where}`) : pc.dim(`not pulled: one skills pull ${s.name}`);
+      console.log(`  ${pc.bold(s.name)}  ${state}${s.published ? '' : pc.yellow('  draft, never published')}`);
+      console.log(`    ${pc.dim(truncate(s.description.replace(/\s+/g, ' ').trim(), 100))}`);
+    }
+  }
+  console.log();
+}
+
+function truncate(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** The skills in this key's space, and where each is pulled. Never fatal:
+ *  `skills list` still shows the local skills when One is unreachable. */
+async function accountSkillsForList(inProject: string | null): Promise<{
+  space: { kind: string; id: string | null; name: string | null; label: string } | null;
+  skills: { id: string; name: string; description: string; published: boolean; project: boolean; global: boolean }[];
+  error?: string;
+}> {
+  const apiKey = getApiKey();
+  if (!apiKey) return { space: null, skills: [], error: 'not signed in (one init)' };
+  const api = new OneApi(apiKey, getApiBase());
+  let space: SkillSpace;
+  try {
+    space = spaceOf(await api.whoami());
+  } catch (err) {
+    return { space: null, skills: [], error: `could not reach One (${(err as Error).message})` };
+  }
+  const meta = { kind: space.kind, id: space.id, name: space.name, label: space.label };
+  try {
+    const skills = (await api.listAiSkills(space.base)).filter(s => s.active !== false);
+    return {
+      space: meta,
+      skills: skills.map(s => {
+        const installable = asInstallable(s.name, space);
+        const pulledFrom = (info: ReturnType<typeof installedSkill>) => info?.account?.id === s.id;
+        return {
+          id: s.id,
+          name: s.name,
+          description: s.description,
+          published: s.latestPublishedVersionId !== null,
+          project: inProject ? pulledFrom(installedSkill(installable, { scope: 'project', root: inProject })) : false,
+          global: pulledFrom(installedSkill(installable, { scope: 'global', root: globalRoot() })),
+        };
+      }),
+    };
+  } catch (err) {
+    const refused = err instanceof ApiError && (err.status === 403 || err.status === 401);
+    return { space: meta, skills: [], error: refused ? `this key cannot list the skills of ${space.label}` : (err as Error).message };
+  }
+}
+
+// ── Account skills: pull, sync, push ───────────────────────────────────
+// Skills stored in your One account. The space is the API key's (personal,
+// organization or project); see lib/account-skills.ts.
+
+export interface PullOptions extends SkillsScopeOptions {
+  force?: boolean;
+}
+
+export interface PushOptions {
+  publish?: boolean;
+}
+
+async function accountContext(): Promise<{ api: OneApi; space: SkillSpace }> {
+  const apiKey = getApiKey();
+  if (!apiKey) error('Not signed in. Run `one init` first.');
+  const api = new OneApi(apiKey, getApiBase());
+  try {
+    // Always live: a key from ONE_SECRET or .onerc can belong to another
+    // space than the one the config cached.
+    return { api, space: spaceOf(await api.whoami()) };
+  } catch (err) {
+    error(`Could not read which account this API key belongs to: ${(err as Error).message}`);
+  }
+}
+
+function spaceRefusal(err: unknown, space: SkillSpace): never {
+  if (err instanceof ApiError && (err.status === 403 || err.status === 401)) {
+    error(
+      `This API key cannot reach the skills of ${space.label}. A key reaches only the skills of its own space: ` +
+      'a personal key the personal ones, an organization key the organization\'s, a project key the project\'s. ' +
+      'Use a key from the space that holds the skills (one init, or ONE_SECRET for one command). See: one whoami',
+    );
+  }
+  error((err as Error).message);
+}
+
+async function listSpaceSkills(api: OneApi, space: SkillSpace): Promise<AiSkill[]> {
+  try {
+    return (await api.listAiSkills(space.base)).filter(s => s.active !== false);
+  } catch (err) {
+    spaceRefusal(err, space);
+  }
+}
+
+/**
+ * Why a skill cannot be installed here without --force: its folder, or an
+ * agent folder it would link, already holds something that did not come
+ * from this account skill. Never overwrite a skill someone wrote by hand.
+ */
+function localConflicts(name: string, space: SkillSpace, plan: InstallPlan, skillId: string): string[] {
+  const installable = asInstallable(name, space);
+  const canonical = canonicalSkillDir(installable, plan);
+  const stamp = readStamp(canonical);
+  const ours = stamp?.source === 'account' && stamp.account?.id === skillId;
+  const found: string[] = [];
+  if (fs.existsSync(canonical) && !ours) found.push(display(canonical, plan.root));
+  let canonicalReal: string | null = null;
+  try { canonicalReal = fs.realpathSync(canonical); } catch { /* not installed yet */ }
+  const { folders } = resolveAgentFolders(plan);
+  for (const folder of folders) {
+    const target = path.join(plan.root, ...folder.dir.split('/'), name);
+    let stat: fs.Stats;
+    try { stat = fs.lstatSync(target); } catch { continue; }
+    if (stat.isSymbolicLink()) {
+      let real: string | null = null;
+      try { real = fs.realpathSync(target); } catch { continue; /* dangling: safe to replace */ }
+      if (canonicalReal && real === canonicalReal) continue;
+      found.push(display(target, plan.root));
+      continue;
+    }
+    // A real folder: ours only when the stamp says we made it as a copy.
+    if (ours && stamp?.links.some(l => l.path === `${folder.dir}/${name}` && l.kind === 'copy')) continue;
+    found.push(display(target, plan.root));
+  }
+  return found;
+}
+
+/** What a pull installs: the latest published version, or the draft when
+ *  the skill was never published. Drafts pushed after a publish stay in
+ *  One until the next publish, so teammates never pull half-done edits. */
+async function releaseOf(api: OneApi, space: SkillSpace, skill: AiSkill): Promise<{ doc: AiSkill | AiSkillVersion; revision: string; label: string; draft: boolean }> {
+  if (skill.latestPublishedVersionId) {
+    let versions: AiSkillVersion[];
+    try {
+      versions = await api.listAiSkillVersions(space.base, skill.id);
+    } catch (err) {
+      spaceRefusal(err, space);
+    }
+    const live = versions.find(v => v.id === skill.latestPublishedVersionId && !v.yankedAt);
+    if (live) return { doc: live, revision: live.id, label: `v${live.versionNumber}`, draft: false };
+  }
+  return { doc: skill, revision: `draft:${skill.updatedAt}`, label: 'draft', draft: true };
+}
+
+async function installAccountSkill(
+  api: OneApi,
+  space: SkillSpace,
+  skill: AiSkill,
+  plan: InstallPlan,
+  release?: Awaited<ReturnType<typeof releaseOf>>,
+): Promise<InstallResult & { draft: boolean }> {
+  const { doc, revision, label, draft } = release ?? await releaseOf(api, space, skill);
+  const source = accountSkillSource(
+    renderSkillMarkdown({ ...doc, name: skill.name }),
+    { id: skill.id, space: space.kind, spaceId: space.id, spaceName: space.name, revision },
+    label,
+    `${space.label}: ${skill.id}`,
+  );
+  try {
+    return { ...installSkill(asInstallable(skill.name, space), source, plan, getCurrentVersion()), draft };
+  } finally {
+    source.cleanup();
+  }
+}
+
+function installedRow(r: InstallResult & { draft?: boolean; replaced?: string[] }) {
+  return {
+    skill: r.skill.name,
+    version: r.version,
+    draft: r.draft ?? false,
+    ...(r.replaced?.length && { replaced: r.replaced }),
+    path: r.canonical,
+    agents: [...r.readers, ...r.links.flatMap(l => l.agents)],
+    links: r.links.map(l => l.path),
+  };
+}
+
+export async function skillsPullCommand(names: string[], options: PullOptions): Promise<void> {
+  if (names.length === 0) error('Name the skills to pull, or run `one skills sync` to pull every skill in your account. See: one skills list');
+  const plan = resolvePlan(options);
+  const { api, space } = await accountContext();
+  const available = await listSpaceSkills(api, space);
+
+  const pulled: (InstallResult & { draft: boolean; replaced: string[] })[] = [];
+  const skipped: { skill: string; reason: string }[] = [];
+  for (const name of names) {
+    const skill = available.find(s => s.name === name);
+    if (!skill) {
+      skipped.push({ skill: name, reason: `not in ${space.label}` });
+      continue;
+    }
+    const bad = checkSkillName(skill.name);
+    if (bad) { skipped.push({ skill: name, reason: bad }); continue; }
+    const conflicts = localConflicts(skill.name, space, plan, skill.id);
+    if (conflicts.length && !options.force) {
+      skipped.push({ skill: name, reason: `${conflicts.join(' and ')} already ${conflicts.length > 1 ? 'exist' : 'exists'} and did not come from One; pass --force to replace ${conflicts.length > 1 ? 'them' : 'it'}` });
+      continue;
+    }
+    pulled.push({ ...await installAccountSkill(api, space, skill, plan), replaced: conflicts });
+  }
+
+  if (isAgentMode()) {
+    json({ command: 'skills pull', space: { kind: space.kind, id: space.id, name: space.name }, scope: plan.scope, root: plan.root, pulled: pulled.map(installedRow), skipped });
+    if (pulled.length === 0) process.exitCode = 1;
+    return;
+  }
+  printAccountResults(`Pulled from ${space.label}`, plan, pulled, [], skipped, []);
+  if (pulled.length === 0) process.exitCode = 1;
+}
+
+export async function skillsSyncCommand(options: PullOptions): Promise<void> {
+  const plan = resolvePlan(options);
+  const { api, space } = await accountContext();
+  const available = await listSpaceSkills(api, space);
+
+  const pulled: (InstallResult & { draft: boolean; replaced: string[] })[] = [];
+  const unchanged: string[] = [];
+  const skipped: { skill: string; reason: string }[] = [];
+  for (const skill of available) {
+    const bad = checkSkillName(skill.name);
+    if (bad) { skipped.push({ skill: skill.name, reason: bad }); continue; }
+    const release = await releaseOf(api, space, skill);
+    const current = installedSkill(asInstallable(skill.name, space), plan);
+    if (current?.account?.id === skill.id && current.account.revision === release.revision && !plan.agents.length) {
+      unchanged.push(skill.name);
+      continue;
+    }
+    const conflicts = localConflicts(skill.name, space, plan, skill.id);
+    if (conflicts.length && !options.force) {
+      skipped.push({ skill: skill.name, reason: `${conflicts.join(' and ')} already ${conflicts.length > 1 ? 'exist' : 'exists'} and did not come from One; pass --force to replace ${conflicts.length > 1 ? 'them' : 'it'}` });
+      continue;
+    }
+    pulled.push({ ...await installAccountSkill(api, space, skill, plan, release), replaced: conflicts });
+  }
+  const gone = orphanedSkills(plan, space, new Set(available.map(s => s.id)));
+
+  if (isAgentMode()) {
+    json({
+      command: 'skills sync',
+      space: { kind: space.kind, id: space.id, name: space.name },
+      scope: plan.scope,
+      root: plan.root,
+      pulled: pulled.map(installedRow),
+      unchanged,
+      skipped,
+      notInAccount: gone,
+    });
+    return;
+  }
+  if (available.length === 0 && gone.length === 0) {
+    console.log(`No skills in ${space.label} yet. Add one: one skills push <folder> --publish`);
+    return;
+  }
+  printAccountResults(`Synced with ${space.label}`, plan, pulled, unchanged, skipped, gone);
+}
+
+/** Skills pulled from this space that are no longer in it (deleted in
+ *  One). Reported, never deleted: the user decides. */
+function orphanedSkills(plan: InstallPlan, space: SkillSpace, ids: Set<string>): string[] {
+  const dir = path.join(plan.root, ...UNIVERSAL_DIR.split('/'));
+  let names: string[];
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  return names.filter(name => {
+    const stamp = readStamp(path.join(dir, name));
+    return stamp?.source === 'account'
+      && stamp.account?.space === space.kind
+      && (stamp.account?.spaceId ?? null) === space.id
+      && !ids.has(stamp.account.id);
+  });
+}
+
+function printAccountResults(
+  title: string,
+  plan: InstallPlan,
+  pulled: (InstallResult & { draft: boolean; replaced: string[] })[],
+  unchanged: string[],
+  skipped: { skill: string; reason: string }[],
+  gone: string[],
+): void {
+  console.log();
+  if (pulled.length || unchanged.length) {
+    console.log(`  ${pc.bold(title)} ${pc.dim(`→ ${plan.scope === 'project' ? 'this project' : 'every project on this machine'}`)}`);
+  }
+  for (const r of pulled) {
+    const version = r.draft ? pc.yellow('draft (never published)') : pc.dim(r.version);
+    console.log(`  ${pc.green('✓')} ${r.skill.name.padEnd(28)} ${version}  ${pc.dim(display(r.canonical, r.root))}${r.links.length ? pc.dim(` + ${r.links.map(l => l.path).join(', ')}`) : ''}`);
+    if (r.replaced.length) console.log(`    ${pc.yellow(`replaced the local ${r.replaced.join(' and ')} (--force)`)}`);
+  }
+  for (const name of unchanged) console.log(`  ${pc.dim('=')} ${name.padEnd(28)} ${pc.dim('up to date')}`);
+  for (const s of skipped) console.log(`  ${pc.yellow('!')} ${s.skill.padEnd(28)} ${pc.yellow(s.reason)}`);
+  for (const name of gone) console.log(`  ${pc.yellow('!')} ${name.padEnd(28)} ${pc.yellow(`no longer in your account; remove the local copy with: one skills remove ${name}${plan.scope === 'global' ? ' --global' : ''}`)}`);
+  console.log();
+}
+
+export async function skillsPushCommand(input: string, options: PushOptions): Promise<void> {
+  try {
+    checkManagementAccess(getAccessControlFromAllSources(), 'write', 'Pushing a skill');
+  } catch (err) {
+    if (err instanceof AccessDeniedError) error(err.message);
+    throw err;
+  }
+  const file = resolveSkillFile(input);
+  if (!fs.existsSync(file)) error(`No SKILL.md at ${file}.`);
+  let parsed;
+  try {
+    parsed = parseSkillMarkdown(fs.readFileSync(file, 'utf-8'));
+  } catch (err) {
+    error(`${display(file, process.cwd())}: ${(err as Error).message}`);
+  }
+  const bad = checkSkillName(parsed.name);
+  if (bad) error(bad);
+
+  const { api, space } = await accountContext();
+  const existing = (await listSpaceSkills(api, space)).find(s => s.name === parsed.name);
+  const body = { name: parsed.name, description: parsed.description, content: parsed.content, ...parsed.extra };
+
+  let saved: AiSkill;
+  try {
+    saved = existing
+      ? await api.updateAiSkill(space.base, existing.id, body)
+      : await api.createAiSkill(space.base, body);
+  } catch (err) {
+    if (!existing && err instanceof ApiError && err.status >= 500) {
+      error(
+        `One could not create "${parsed.name}" in ${space.label} (${err.message}). ` +
+        'If a skill with this name was deleted earlier, the name may still be held: try another name.',
+      );
+    }
+    spaceRefusal(err, space);
+  }
+  let published: { id: string; versionNumber?: number } | null = null;
+  if (options.publish) {
+    try {
+      published = await api.publishAiSkill(space.base, saved.id);
+    } catch (err) {
+      spaceRefusal(err, space);
+    }
+  }
+  const leftBehind = siblingFiles(file);
+
+  if (isAgentMode()) {
+    json({
+      command: 'skills push',
+      skill: parsed.name,
+      id: saved.id,
+      action: existing ? 'updated' : 'created',
+      published: published ? { versionId: published.id, versionNumber: published.versionNumber ?? null } : null,
+      space: { kind: space.kind, id: space.id, name: space.name },
+      notUploaded: leftBehind,
+    });
+    return;
+  }
+  console.log();
+  console.log(`  ${pc.green('✓')} ${existing ? 'Updated' : 'Created'} ${pc.bold(parsed.name)} in ${space.label}`);
+  if (published) {
+    const who = space.kind === 'personal' ? 'Your other machines get it' : 'Teammates get it';
+    console.log(`  ${pc.green('✓')} Published${published.versionNumber ? ` version ${published.versionNumber}` : ''}. ${who} with: one skills sync`);
+  } else {
+    const rel = display(path.dirname(file), process.cwd()) || '.';
+    const why = space.kind === 'personal' ? 'Pulls take the published version' : 'Teammates pull the published version';
+    console.log(`  ${pc.dim(`Saved as a draft. ${why}; publish with: one skills push ${rel} --publish`)}`);
+  }
+  if (leftBehind.length) {
+    console.log(`  ${pc.yellow('!')} Only SKILL.md is stored in One. ${leftBehind.length} other file${leftBehind.length === 1 ? '' : 's'} in that folder ${leftBehind.length === 1 ? 'was' : 'were'} not uploaded (${leftBehind.slice(0, 3).join(', ')}${leftBehind.length > 3 ? ', …' : ''}).`);
+  }
+  console.log();
+}
+
+async function removeAccountSkill(name: string, options: SkillsScopeOptions): Promise<void> {
+  const plan = resolvePlan(options);
+  const bad = checkSkillName(name);
+  if (bad) error(bad);
+  const canonical = path.join(plan.root, ...UNIVERSAL_DIR.split('/'), name);
+  const stamp = readStamp(canonical);
+  if (!stamp) {
+    if (isAgentMode()) { json({ command: 'skills remove', skill: name, scope: plan.scope, removed: false, paths: [] }); return; }
+    console.log(`No skill named ${name} was pulled ${plan.scope === 'global' ? 'globally' : 'into this project'}.`);
+    return;
+  }
+  if (stamp.source !== 'account') error(`${display(canonical, plan.root)} was not pulled from One; remove it by hand if you mean to.`);
+  const space: SkillSpace = { kind: stamp.account?.space ?? 'personal', id: stamp.account?.spaceId ?? null, name: null, label: '', base: '' };
+  const result = removeSkill(asInstallable(name, space), plan);
+  if (isAgentMode()) {
+    json({ command: 'skills remove', skill: name, scope: plan.scope, removed: result.removed, paths: result.paths });
+    return;
+  }
+  console.log(`  ${pc.green('✓')} Removed the local copy of ${name} ${pc.dim('(this does not delete it from One)')}`);
+  for (const p of result.paths) console.log(`    ${pc.dim(display(p, plan.root))}`);
 }
