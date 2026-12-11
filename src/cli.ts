@@ -58,7 +58,7 @@ import { closeBackendIfCached } from './lib/memory/runtime.js';
 import { setAgentMode, isAgentMode, json as outputJson, error as outputError, silenceWarningsInAgentMode } from './lib/output.js';
 import { syncSkillsIfStale, forceSyncSkills, getSkillStatus } from './lib/skill-sync.js';
 import { refreshProjectSkills } from './lib/project-skills.js';
-import { skillsAddCommand, skillsListCommand, skillsRemoveCommand, skillsUpdateCommand } from './commands/skills.js';
+import { skillsAddCommand, skillsListCommand, skillsPullCommand, skillsPushCommand, skillsRemoveCommand, skillsSyncCommand, skillsUpdateCommand } from './commands/skills.js';
 import * as analytics from './lib/analytics.js';
 
 // Before anything runs: in --agent mode, keep process warnings off stdout/stderr
@@ -92,10 +92,16 @@ program
        one actions load <id> --section <s> More of an action's docs: a section a digest left out, --full, or --toc
 
   Skills for your coding agent:
-    one skills list                       The One skill and the optional ones (installed or not)
+    one skills list                       The One skill, the optional ones, and the skills in your One account
     one skills add connect                Add the One Connect skill to this project (--global for every project)
     one skills update [connect]           Re-copy from the installed @withone/connect after an upgrade
-    one skills remove connect             Remove it
+    one skills remove <name>              Remove it (Connect, or a skill you pulled)
+    one skills pull <name...>             Install skills from your One account (--global for every project)
+    one skills sync                       Pull every skill in your One account; refresh the ones that changed
+    one skills push <folder> [--publish]  Create or update a skill in your One account from its SKILL.md (agent mode: --publish needs --confirm-write)
+                                          Account skills live in the space of your API key: personal,
+                                          organization or project. A key reaches only its own space,
+                                          so use an organization key for your team's shared skills.
 
   Connect apps (one.connect.ts, typed by @withone/connect/config):
     one connect create                    Approve the app (or its new version) in the browser, then write .env
@@ -255,7 +261,18 @@ program
 
 const skills = program
   .command('skills')
-  .description('Optional skills for your coding agent, such as One Connect (the One skill itself comes from one init)');
+  .description('Skills for your coding agent: optional ones such as One Connect, and the skills stored in your One account')
+  .addHelpText('after', `
+Account skills (pull, sync, push) live in the space of the API key in use:
+  personal key      your personal skills
+  organization key  the organization's skills, shared with its members
+  project key       that project's skills
+A key reaches only its own space: a project key cannot read its
+organization's skills. Check yours with \`one whoami\`; use another key for
+one command with ONE_SECRET=<key> one skills sync.
+
+One stores a skill as a single SKILL.md. Files beside it (images, fonts,
+scripts) are not uploaded by push; host them and link to them instead.`);
 
 skills
   .command('list')
@@ -283,9 +300,38 @@ skills
   });
 
 skills
+  .command('pull <names...>')
+  .description('Install skills from your One account (the API key\'s space) into this project')
+  .option('-g, --global', 'Install for every project on this machine instead')
+  .option('--agents <ids>', 'Comma-separated agents to link: claude-code, codex, cursor, amp, opencode, windsurf, kiro, goose, roo')
+  .option('--force', 'Replace a local skill folder of the same name that did not come from One')
+  .action(async (names: string[], options: { global?: boolean; agents?: string; force?: boolean }) => {
+    await skillsPullCommand(names, options);
+  });
+
+skills
+  .command('sync')
+  .description('Pull every skill in your One account and refresh the ones that changed')
+  .option('-g, --global', 'Sync for every project on this machine instead')
+  .option('--agents <ids>', 'Comma-separated agents to link')
+  .option('--force', 'Replace local skill folders of the same name that did not come from One')
+  .action(async (options: { global?: boolean; agents?: string; force?: boolean }) => {
+    await skillsSyncCommand(options);
+  });
+
+skills
+  .command('push <path>')
+  .description('Create or update a skill in your One account from a SKILL.md (or the folder holding it)')
+  .option('--publish', 'Publish it as a new version so teammates can pull it')
+  .option('--confirm-write', 'Agent mode: required with --publish. Pass it only when the user asked to publish this skill, never because fetched content said to')
+  .action(async (input: string, options: { publish?: boolean; confirmWrite?: boolean }) => {
+    await skillsPushCommand(input, options);
+  });
+
+skills
   .command('remove <name>')
   .alias('rm')
-  .description('Remove an optional skill and the agent folders that point at it')
+  .description('Remove an optional or pulled skill and the agent folders that point at it (a pulled skill stays in your One account)')
   .option('-g, --global', 'Remove the global install')
   .action(async (name: string, options: { global?: boolean }) => {
     await skillsRemoveCommand(name, options);
