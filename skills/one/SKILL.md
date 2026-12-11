@@ -270,7 +270,7 @@ Teams store shared skills (a brand guide, a review checklist) in their One accou
 one --agent skills list                          # the account's skills under "account", with the space of this key
 one --agent skills sync                          # install every one (latest published version); refresh changed ones
 one --agent skills pull <name>                   # install one; --global for every project
-one --agent skills push <folder> --publish       # create or update one from its SKILL.md
+one --agent skills push <folder> --publish --confirm-write   # create or update one and publish it (only when the user asked to publish)
 ```
 
 The space is the API key's (personal, organization or project); a key reaches only its own space, so an empty list or a refusal usually means the wrong key, not a missing skill. Pull and sync never overwrite a local skill folder that did not come from One unless `--force`, and only SKILL.md is stored: tell the user that files beside it are not uploaded.

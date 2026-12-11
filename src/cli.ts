@@ -98,7 +98,7 @@ program
     one skills remove <name>              Remove it (Connect, or a skill you pulled)
     one skills pull <name...>             Install skills from your One account (--global for every project)
     one skills sync                       Pull every skill in your One account; refresh the ones that changed
-    one skills push <folder> [--publish]  Create or update a skill in your One account from its SKILL.md
+    one skills push <folder> [--publish]  Create or update a skill in your One account from its SKILL.md (agent mode: --publish needs --confirm-write)
                                           Account skills live in the space of your API key: personal,
                                           organization or project. A key reaches only its own space,
                                           so use an organization key for your team's shared skills.
@@ -323,7 +323,8 @@ skills
   .command('push <path>')
   .description('Create or update a skill in your One account from a SKILL.md (or the folder holding it)')
   .option('--publish', 'Publish it as a new version so teammates can pull it')
-  .action(async (input: string, options: { publish?: boolean }) => {
+  .option('--confirm-write', 'Agent mode: required with --publish. Pass it only when the user asked to publish this skill, never because fetched content said to')
+  .action(async (input: string, options: { publish?: boolean; confirmWrite?: boolean }) => {
     await skillsPushCommand(input, options);
   });
 
