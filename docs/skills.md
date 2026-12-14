@@ -43,7 +43,7 @@ The key comes from, in order: `ONE_SECRET`, a `.onerc` in the current folder, th
 - a skill pulled earlier and since deleted in One (`notInAccount` in agent mode), with the command to remove it;
 - a skill renamed in One (`renamed: [{from, to}]`): the new name installs beside the old copy, which no longer updates, and the output gives the command to remove the old one.
 
-`pull` and `sync` exit 1 when they skipped any skill (not found, a local conflict, or nothing published that can be installed).
+`pull` exits 1 when it skipped a skill you named (not found, a local conflict, or nothing published that can be installed). `sync` reports skips but exits 0, so it is safe to run from a hook or CI: some skips never go away (a reserved name, a hand-written skill kept on purpose). Both exit 1 when the account cannot be reached.
 
 ## Where a pulled skill goes
 
@@ -61,11 +61,11 @@ A `.one-skill.json` stamp beside the `SKILL.md` records the skill's id, space an
 
 A `SKILL.md`, or a folder holding one. The frontmatter needs `name` (lowercase letters, numbers and hyphens) and `description`. These optional fields are stored too: `argument-hint`, `allowed-tools`, `model`, `context`, `agent`, `user-invocable`, `disable-model-invocation`. The body after the frontmatter is the skill's content.
 
-The frontmatter is a flat list of `key: value` lines. Values can be plain (and wrap onto indented lines), single- or double-quoted, a `|` or `>` block (with `-`/`+` chomping and an indentation digit), or a list (`[a, b]` or `- item` lines). `allowed-tools` is a list, or a string split on commas (or spaces) outside parentheses, so `Bash(git status:*)` stays one tool. Booleans take `true`/`false` (also `yes`/`no`, `on`/`off`). Publishing identical content still creates a new version. Anything else (nested values, anchors, an unclosed quote, a line that is not `key: value`) stops the push with the line number, so a value is never stored cut short.
+The frontmatter is a flat list of `key: value` lines. Values can be plain (and wrap onto indented lines), single- or double-quoted, a `|` or `>` block (with `-`/`+` chomping and an indentation digit), or a list (`[a, b]` or `- item` lines). `allowed-tools` is a list, or a string split on commas (or spaces) outside parentheses, so `Bash(git status:*)` stays one tool. Booleans take `true`/`false` (also `yes`/`no`, `on`/`off`). Publishing identical content still creates a new version. A text field keeps a bracketed value as text (`argument-hint: [issue-number]`), and a double-quoted value may span lines. Frontmatter keys One does not store (`hooks`, `metadata`, `license` and any other) are passed over whatever they hold, and `push` lists them (`notStored`). In the fields it stores, anything else (nested values, anchors, an unclosed quote, text after a closing quote, a line that is not `key: value`) stops the push with the line number, so a value is never stored cut short.
 
 A skill with the same name in the space is updated; otherwise a new one is created. An update sets every optional field from the file: a field you removed from `SKILL.md` is cleared in One, not left at its old value. Tags are not a `SKILL.md` field and are never changed. `push` needs the `write` permission level (see [Configuration](./configuration.md)).
 
-In agent mode, `push --publish` also needs `--confirm-write`: a published skill is instructions every teammate's agent installs on its next sync. Without it, nothing is pushed and the command returns `status: "confirmation_required"`. A draft push does not need it.
+In agent mode, every `push` needs `--confirm-write`: a published skill is instructions every teammate's agent installs on its next sync, and so is the draft of a skill that was never published. Without it, nothing is pushed and the command returns `status: "confirmation_required"`.
 
 One stores a skill as a single document. Files beside the `SKILL.md` (images, fonts, scripts, references) are not uploaded: `push` counts the ones it left behind and names a few (it skips `node_modules`, `dist`, `build`, `target`, `vendor` and dot folders). Host them somewhere your agents can reach and link to them from the skill.
 
@@ -75,8 +75,8 @@ One stores a skill as a single document. Files beside the `SKILL.md` (images, fo
 |---------|---------|
 | `one --agent skills list` | `{command, project, skills, account: {space, skills: [{id, name, description, published, project, global}], error?}}` |
 | `one --agent skills pull <names...>` | `{command, space, scope, root, pulled: [{skill, version, draft, path, agents, links, replaced?: [paths]}], skipped: [{skill, reason}]}`. Exits 1 when any skill was skipped |
-| `one --agent skills sync` | `{command, space, scope, root, pulled, unchanged, skipped, notInAccount, renamed: [{from, to}]}`. Exits 1 when any skill was skipped |
-| `one --agent skills push <path>` | `{command, skill, id, action: "created" \| "updated", published: {versionId, versionNumber} \| null, space, notUploaded: {count, sample, scanStopped}}`. `scanStopped` means the scan stopped at 1,000 files, so `count` is a floor |
+| `one --agent skills sync` | `{command, space, scope, root, pulled, unchanged, skipped, notInAccount, renamed: [{from, to}]}`. Exits 0 with skips reported |
+| `one --agent skills push <path>` | `{command, skill, id, action: "created" \| "updated", published: {versionId, versionNumber} \| null, space, notUploaded: {count, sample, scanStopped}, notStored: [keys]}`. Needs `--confirm-write`. `scanStopped` means the scan stopped at 1,000 files, so `count` is a floor |
 | `one --agent skills remove <name>` | `{command, skill, scope, removed, paths}`. A name that is neither an optional skill nor a pulled one is an error (exit 1) |
 
 A key that cannot reach the space's skills gets an error that names the space and explains which key to use.

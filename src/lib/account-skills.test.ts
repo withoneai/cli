@@ -207,7 +207,8 @@ describe('push parser: values survive pull then push', () => {
   });
 
   it('fails instead of storing a value it does not understand', () => {
-    assert.throws(() => parseSkillMarkdown(fm('name: x\ndescription: d\nmetadata:\n  owner: me')), /nested/);
+    assert.throws(() => parseSkillMarkdown(fm('name: x\ndescription: d\nmodel:\n  provider: x')), /nested/);
+    assert.throws(() => parseSkillMarkdown(fm("name: x\ndescription: 'brand' and 'voice'")), /closing single quote/);
     assert.throws(() => parseSkillMarkdown(fm('name: x\ndescription: "unterminated')), /same line/);
     assert.throws(() => parseSkillMarkdown(fm('name: x\ndescription: d\nnot a key line')), /line 3/);
     assert.throws(() => parseSkillMarkdown(fm('name: x\nname: y\ndescription: d')), /twice/);
@@ -307,5 +308,41 @@ describe('local state', () => {
     assert.deepEqual(stale, [{ name: 'brand', why: 'renamed', renamedTo: 'brand-guide' }, { name: 'gone', why: 'deleted' }]);
     const otherSpace = spaceOf({ user, organization: { id: 'org-2', name: 'Other' } as never, project: null });
     assert.deepEqual(staleCopies(root, otherSpace, new Map()), []);
+  });
+});
+
+describe('push parser: second review (A, C)', () => {
+  it('passes over keys One does not store, nested or not, and reports them', () => {
+    const p = parseSkillMarkdown(fm([
+      'name: x',
+      'description: d',
+      'hooks:',
+      '  PreToolUse:',
+      '    - matcher: Bash',
+      '      hooks: [{ type: command }]',
+      'license: MIT',
+      'metadata:',
+      '  owner: me',
+      'model: sonnet',
+    ].join('\n')));
+    assert.deepEqual(p.notStored, ['hooks', 'license', 'metadata']);
+    assert.deepEqual(p.extra, { model: 'sonnet' });
+  });
+
+  it('keeps a bracketed argument-hint as text', () => {
+    assert.equal(parseSkillMarkdown(fm('name: x\ndescription: d\nargument-hint: [issue-number]')).extra.argumentHint, '[issue-number]');
+  });
+
+  it('reads a double-quoted description over several lines', () => {
+    assert.equal(parseSkillMarkdown(fm('name: x\ndescription: "Use when the user asks\n  about \\"brand\\" colors."')).description, 'Use when the user asks about "brand" colors.');
+  });
+
+  it('keeps quotes on a continuation line as written', () => {
+    assert.equal(parseSkillMarkdown(fm("name: x\ndescription: Use for the skills called\n  'brand' and 'voice'")).description, "Use for the skills called 'brand' and 'voice'");
+    assert.equal(parseSkillMarkdown(fm('name: x\ndescription: Run\n  `one skills sync` first')).description, 'Run `one skills sync` first');
+  });
+
+  it('reads a quoted description that starts on the line after its key', () => {
+    assert.equal(parseSkillMarkdown(fm("name: x\ndescription:\n  \"Solve 'IMO' problems,\n  then verify.\"")).description, "Solve 'IMO' problems, then verify.");
   });
 });

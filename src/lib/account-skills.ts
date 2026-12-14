@@ -107,6 +107,9 @@ export interface ParsedSkill {
   /** Optional frontmatter fields One stores, in the API's spelling. Only
    *  the ones the file sets. */
   extra: Record<string, unknown>;
+  /** Frontmatter keys One does not store (hooks, metadata, license, …):
+   *  passed over, and reported by push. */
+  notStored: string[];
 }
 
 const OPTIONAL_FIELDS: Record<string, { key: string; type: 'string' | 'boolean' | 'list' }> = {
@@ -174,7 +177,12 @@ function inlineScalar(raw: string, where: string): string {
   }
   if (t.startsWith("'")) {
     if (t.length < 2 || !t.endsWith("'")) throw new FrontmatterError(`${where}: a single-quoted value must close on the same line.`);
-    return t.slice(1, -1).replace(/''/g, "'");
+    const inner = t.slice(1, -1);
+    // A lone quote inside ('brand' and 'voice') ends the value early in YAML.
+    if (inner.replace(/''/g, '').includes("'")) {
+      throw new FrontmatterError(`${where}: text continues after a closing single quote. Quote the whole value, or leave it unquoted.`);
+    }
+    return inner.replace(/''/g, "'");
   }
   if (/^[{&*!%@`]/.test(t)) throw new FrontmatterError(`${where}: values starting with "${t[0]}" are not supported in SKILL.md frontmatter.`);
   // A plain scalar ends at " #" (a comment).
@@ -184,6 +192,9 @@ function inlineScalar(raw: string, where: string): string {
 
 const indentOf = (line: string) => line.length - line.trimStart().length;
 
+/** The frontmatter keys push stores; any other key is passed over. */
+const MANAGED_KEYS = new Set(['name', 'description', ...Object.keys(OPTIONAL_FIELDS)]);
+
 /**
  * Reads SKILL.md frontmatter: a flat mapping of keys to plain, quoted,
  * multi-line plain, block (`|`, `>`, with chomping and indentation
@@ -192,8 +203,37 @@ const indentOf = (line: string) => line.length - line.trimStart().length;
  * stores a value cut short.
  */
 export function parseFrontmatter(block: string): Record<string, FrontmatterValue> {
+  return readFrontmatter(block, null).fields;
+}
+
+/** Whether a double-quoted value that starts at `text[0]` closes in it. */
+function closesDoubleQuote(text: string): boolean {
+  for (let k = 1; k < text.length; k++) {
+    if (text[k] === '\\') { k++; continue; }
+    if (text[k] === '"') return true;
+  }
+  return false;
+}
+
+export interface FrontmatterRead {
+  fields: Record<string, FrontmatterValue>;
+  /** The inline text of `[...]` values, for text fields where brackets are
+   *  part of the value (`argument-hint: [issue-number]`). */
+  raw: Record<string, string>;
+  /** Keys outside `managed`, passed over without reading their values. */
+  skipped: string[];
+}
+
+/**
+ * Like parseFrontmatter, but keys outside `managed` (when given) are passed
+ * over with whatever value they hold, nested or not: push does not store
+ * them, so it has no need to read them. They are listed in `skipped`.
+ */
+export function readFrontmatter(block: string, managed: Set<string> | null): FrontmatterRead {
   const lines = block.split('\n');
   const fields: Record<string, FrontmatterValue> = {};
+  const raw: Record<string, string> = {};
+  const skipped: string[] = [];
   let i = 0;
   const where = (n: number) => `frontmatter line ${n + 1}`;
   while (i < lines.length) {
@@ -206,6 +246,14 @@ export function parseFrontmatter(block: string): Record<string, FrontmatterValue
     const key = m[1];
     if (key in fields) throw new FrontmatterError(`${where(i)}: "${key}" is set twice.`);
     const value = (m[2] ?? '').trim();
+    if (managed && !managed.has(key)) {
+      // Skip the value: its first line, then every blank, indented or
+      // "- item" line that belongs to it.
+      i++;
+      while (i < lines.length && (lines[i].trim() === '' || indentOf(lines[i]) > 0 || /^-(\s|$)/.test(lines[i]))) i++;
+      if (!skipped.includes(key)) skipped.push(key);
+      continue;
+    }
     const header = /^([|>])([1-9]?)([+-]?)$/.exec(value) ?? /^([|>])([+-])([1-9])$/.exec(value);
     i++;
 
@@ -256,8 +304,15 @@ export function parseFrontmatter(block: string): Record<string, FrontmatterValue
         if (/^\s*[A-Za-z][\w-]*:(\s|$)/.test(lines[i])) {
           throw new FrontmatterError(`${where(i)}: nested values under "${key}" are not supported.`);
         }
-        const parts: string[] = [];
-        while (i < lines.length && lines[i].trim() !== '' && indentOf(lines[i]) > 0) parts.push(inlineScalar(lines[i++], where(i - 1)));
+        const start = i;
+        const block: string[] = [];
+        while (i < lines.length && lines[i].trim() !== '' && indentOf(lines[i]) > 0) block.push(lines[i++].trim());
+        if (/^["']/.test(block[0])) {
+          // A quoted value on the following lines: the breaks fold to spaces.
+          fields[key] = inlineScalar(block.join(' '), where(start));
+          continue;
+        }
+        const parts = [inlineScalar(block[0], where(start)), ...block.slice(1).map(plainContinuation)];
         fields[key] = parts.join(' ');
         continue;
       }
@@ -268,23 +323,42 @@ export function parseFrontmatter(block: string): Record<string, FrontmatterValue
       continue;
     }
 
+    if (value.startsWith('"') && !closesDoubleQuote(value)) {
+      // A double-quoted value over several lines: the breaks fold to spaces.
+      const parts = [value];
+      while (i < lines.length && !closesDoubleQuote(parts.join(' '))) {
+        if (lines[i].trim() !== '' && indentOf(lines[i]) === 0) break;
+        parts.push(lines[i++].trim());
+      }
+      fields[key] = inlineScalar(parts.join(' '), where(i - parts.length));
+      continue;
+    }
+
     if (value.startsWith('[')) {
       if (!value.endsWith(']')) throw new FrontmatterError(`${where(i - 1)}: a [list] must close on the same line.`);
+      raw[key] = value;
       fields[key] = splitOutside(value.slice(1, -1), /,/).map(item => inlineScalar(item, where(i - 1)));
       continue;
     }
 
     let scalar = inlineScalar(value, where(i - 1));
     if (!/^["']/.test(value)) {
-      // A plain value can continue on indented lines; they fold with spaces.
+      // A plain value can continue on indented lines; they fold with spaces
+      // and are taken as written (quotes included), up to a " #" comment.
       while (i < lines.length && lines[i].trim() !== '' && indentOf(lines[i]) > 0) {
-        scalar += ` ${inlineScalar(lines[i], where(i))}`;
+        scalar += ` ${plainContinuation(lines[i])}`;
         i++;
       }
     }
     fields[key] = scalar;
   }
-  return fields;
+  return { fields, raw, skipped };
+}
+
+function plainContinuation(line: string): string {
+  const t = line.trim();
+  const hash = t.search(/\s#/);
+  return (hash >= 0 ? t.slice(0, hash) : t).trim();
 }
 
 /** `allowed-tools` as a list: YAML list items as they are; a string splits
@@ -307,11 +381,15 @@ export function parseSkillMarkdown(text: string): ParsedSkill {
   const normalized = text.replace(/^﻿/, '').replace(/\r\n/g, '\n');
   const match = /^---\n([\s\S]*?)\n---[ \t]*(?:\n|$)([\s\S]*)$/.exec(normalized);
   if (!match) throw new FrontmatterError('SKILL.md has no frontmatter: it must start with --- and set name and description.');
-  const fields = parseFrontmatter(match[1]);
+  const { fields, raw, skipped } = readFrontmatter(match[1], MANAGED_KEYS);
   const asText = (field: string): string | undefined => {
     const v = fields[field];
     if (v === undefined) return undefined;
-    if (Array.isArray(v)) throw new FrontmatterError(`"${field}" must be text, not a list.`);
+    if (Array.isArray(v)) {
+      // `argument-hint: [issue-number]` is text that happens to use brackets.
+      if (raw[field] !== undefined) return raw[field];
+      throw new FrontmatterError(`"${field}" must be text, not a list.`);
+    }
     return v;
   };
   const name = asText('name')?.trim();
@@ -327,7 +405,7 @@ export function parseSkillMarkdown(text: string): ParsedSkill {
     else if (spec.type === 'list') extra[spec.key] = parseToolList(raw);
     else extra[spec.key] = asText(field)!.replace(/\n+$/, '');
   }
-  return { name, description, content: match[2].replace(/^\n+/, ''), extra };
+  return { name, description, content: match[2].replace(/^\n+/, ''), extra, notStored: skipped };
 }
 
 /** The SKILL.md a push reads: the path itself, or SKILL.md inside it. */
