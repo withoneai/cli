@@ -196,6 +196,17 @@ one connect create            # review and approve the app in the browser
 
 See [Connect](./docs/connect.md) in the&nbsp;reference.
 
+### Share skills with your team
+
+Store a skill in your One account once, and everyone in the same space installs it with one command. The space is your API key's: personal, organization or project. Use an organization key for skills the whole team&nbsp;shares.
+
+```bash
+one skills push ./skills/brand-guide --publish   # create or update it from its SKILL.md
+one skills sync                                  # teammates: pull every skill, refresh changed ones
+```
+
+See [Account skills](./docs/skills.md) in the&nbsp;reference.
+
 ## Built for agents
 
 - **JSON on request.** Put `--agent` right after `one`, or set `ONE_AGENT=1`, for JSON on stdout with no colors, spinners or prompts. A failure prints `{"error": "..."}` and exits&nbsp;1.
@@ -253,7 +264,7 @@ The CLI sends usage analytics, which never include command arguments, inputs, co
 | `one sync` | Sync a platform's records into memory, on demand or on a&nbsp;schedule |
 | `one relay` | Receive webhook events and forward them to&nbsp;actions |
 | `one connect` | Create and update a Connect app from&nbsp;`one.connect.ts` |
-| `one skills` | Optional skills for your coding&nbsp;agent |
+| `one skills` | Optional skills, and the skills stored in your One account (pull, sync,&nbsp;push) |
 | `one config` | Access control, the active config and the installed&nbsp;skill |
 | `one guide`,&nbsp;`one onboard` | The built-in manual, and a three-step introduction for an&nbsp;agent |
 | `one update` | Update the CLI. It also updates itself in the&nbsp;background |

@@ -137,6 +137,37 @@ async function fetchApi(url: string, init: RequestInit): Promise<Response> {
   }
 }
 
+/** A skill stored in a One account (personal, organization or project). */
+export interface AiSkill {
+  id: string;
+  name: string;
+  description: string;
+  content: string;
+  version: string;
+  updatedAt: string;
+  active: boolean;
+  latestPublishedVersionId: string | null;
+  organizationId: string | null;
+  projectId: string | null;
+  tags?: string[];
+  argumentHint?: string | null;
+  allowedTools?: unknown;
+  model?: string | null;
+  context?: string | null;
+  agent?: string | null;
+  userInvocable?: boolean;
+  disableModelInvocation?: boolean;
+}
+
+/** One published, immutable version of an account skill. */
+export interface AiSkillVersion extends Omit<AiSkill, 'id' | 'version' | 'updatedAt' | 'active' | 'latestPublishedVersionId' | 'organizationId' | 'projectId'> {
+  id: string;
+  aiSkillId: string;
+  versionNumber: number;
+  publishedAt: string;
+  yankedAt?: string | null;
+}
+
 export class OneApi {
   private apiBase: string;
 
@@ -800,6 +831,48 @@ export class OneApi {
       page++;
     } while (page <= totalPages);
     return all;
+  }
+
+  // Account skills (`one skills pull|sync|push`). `base` is the space's
+  // collection path from account-skills.ts: /ai-skills for a personal key,
+  // /ai-skills/organizations/<org> for an org key, and .../projects/<project>
+  // for a project key. A key reaches only its own space.
+
+  async listAiSkills(base: string): Promise<AiSkill[]> {
+    const all: AiSkill[] = [];
+    for (let page = 1; ; page++) {
+      const res = await this.requestFull<{ rows: AiSkill[]; pages: number }>({
+        path: base,
+        queryParams: { page: String(page), limit: '150' },
+      });
+      all.push(...(res.rows ?? []));
+      if (page >= (res.pages ?? 1) || !res.rows?.length) return all;
+    }
+  }
+
+  /** Published versions of a skill, newest first as One returns them. */
+  async listAiSkillVersions(base: string, id: string): Promise<AiSkillVersion[]> {
+    const all: AiSkillVersion[] = [];
+    for (let page = 1; ; page++) {
+      const res = await this.requestFull<{ rows: AiSkillVersion[]; pages: number }>({
+        path: `${base}/${encodeURIComponent(id)}/versions`,
+        queryParams: { page: String(page), limit: '150' },
+      });
+      all.push(...(res.rows ?? []));
+      if (page >= (res.pages ?? 1) || !res.rows?.length) return all;
+    }
+  }
+
+  async createAiSkill(base: string, body: Record<string, unknown>): Promise<AiSkill> {
+    return this.requestFull<AiSkill>({ path: base, method: 'POST', body });
+  }
+
+  async updateAiSkill(base: string, id: string, body: Record<string, unknown>): Promise<AiSkill> {
+    return this.requestFull<AiSkill>({ path: `${base}/${encodeURIComponent(id)}`, method: 'PUT', body });
+  }
+
+  async publishAiSkill(base: string, id: string): Promise<{ id: string; versionNumber?: number; publishedAt?: string }> {
+    return this.requestFull({ path: `${base}/${encodeURIComponent(id)}/publish`, method: 'POST' });
   }
 
   // Webhook Relay methods
